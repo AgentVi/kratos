@@ -209,7 +209,9 @@ which does the following, all using **one LDAP connection** dialed once with
   notices that a hook changed the identity's ID and continues with the saved
   identity from the database, so the session, the AAL check, the response
   and the OAuth2 login challenge all use the saved identity and not the
-  in-memory one, which has no NID,
+  in-memory one, which has no NID. If the hook answers with an ID that
+  doesn't exist, the login fails with an internal error, and if the identity
+  is disabled, with "This account was disabled.",
 - if `update_user_identity.enabled` is true and the stored identity is older
   than `refresh_time`, or if update-on-login is disabled entirely, re-derives
   the identity's `traits` from the current directory data

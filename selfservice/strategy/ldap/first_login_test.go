@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gofrs/uuid"
@@ -34,13 +35,35 @@ const (
 	firstLoginUserBaseDN = "ou=users,dc=example,dc=org"
 )
 
+const (
+	// The after login hook answers with the ID of an identity that does not
+	// exist for users whose name starts with missingIdentityPrefix.
+	missingIdentityPrefix = "missing-identity-"
+	// The after login hook creates an inactive identity for users whose name
+	// starts with inactiveIdentityPrefix.
+	inactiveIdentityPrefix = "inactive-identity-"
+)
+
 // newIdentityCreatingAfterLoginHook is an after login web hook that creates
 // the identity on the first login and answers with its ID only.
 func newIdentityCreatingAfterLoginHook(t *testing.T, reg *driver.RegistryDefault) *httptest.Server {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
-		require.NoError(t, err)
+		if !assert.NoError(t, err) {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		loginID := gjson.GetBytes(body, "identity.traits.loginId").String()
+
+		answer := func(id uuid.UUID) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"identity": map[string]interface{}{"id": id}})
+		}
+
+		if strings.HasPrefix(loginID, missingIdentityPrefix) {
+			answer(x.NewUUID())
+			return
+		}
 
 		ctx := context.Background()
 		i, _, err := reg.PrivilegedIdentityPool().FindByCredentialsIdentifier(ctx, identity.CredentialsTypeLDAP, loginID)
@@ -57,11 +80,16 @@ func newIdentityCreatingAfterLoginHook(t *testing.T, reg *driver.RegistryDefault
 					},
 				},
 			}
-			require.NoError(t, reg.IdentityManager().Create(ctx, i))
+			if strings.HasPrefix(loginID, inactiveIdentityPrefix) {
+				i.State = identity.StateInactive
+			}
+			if err := reg.IdentityManager().Create(ctx, i); !assert.NoError(t, err) {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{"identity": map[string]interface{}{"id": i.ID}})
+		answer(i.ID)
 	}))
 	t.Cleanup(ts.Close)
 	return ts
@@ -140,16 +168,23 @@ func TestLDAPFirstLogin(t *testing.T) {
 		return i.ID
 	}
 
+	sessionCount := func(t *testing.T) int64 {
+		_, total, _, err := reg.SessionPersister().ListSessions(ctx, nil, nil, session.ExpandNothing)
+		require.NoError(t, err)
+		return total
+	}
+
 	for _, k := range []struct {
 		name     string
 		api, spa bool
 	}{{name: "api", api: true}, {name: "browser"}, {name: "spa", spa: true}} {
 		t.Run("flow="+k.name, func(t *testing.T) {
-			username := "first-login-" + k.name
 			password := "secret-" + k.name
-			directory.SetUser(username, ldap.FakeDirectoryUser{DN: fmt.Sprintf("uid=%s,%s", username, firstLoginUserBaseDN), Password: password})
 
-			login := func(t *testing.T) (string, *http.Response) {
+			// login logs in as a directory user called username, whom it adds
+			// to the directory.
+			login := func(t *testing.T, username string) (string, *http.Response) {
+				directory.SetUser(username, ldap.FakeDirectoryUser{DN: fmt.Sprintf("uid=%s,%s", username, firstLoginUserBaseDN), Password: password})
 				var hc *http.Client
 				if k.api {
 					hc = testhelpers.NewDebugClient(t)
@@ -167,7 +202,7 @@ func TestLDAPFirstLogin(t *testing.T) {
 				return testhelpers.LoginMakeRequest(t, k.api, k.spa, f, hc, testhelpers.EncodeFormAsJSON(t, k.api, values))
 			}
 
-			assertLoggedInAsSavedIdentity := func(t *testing.T, body string, res *http.Response) {
+			assertLoggedInAsSavedIdentity := func(t *testing.T, username, body string, res *http.Response) {
 				t.Helper()
 				require.Equal(t, http.StatusOK, res.StatusCode, "%s", body)
 				id := savedIdentityID(t, username)
@@ -188,14 +223,45 @@ func TestLDAPFirstLogin(t *testing.T) {
 				assert.Equal(t, id, sess.IdentityID)
 			}
 
+			// assertLoginFailed checks that the login failed with status and
+			// reason, and that it saved no session.
+			assertLoginFailed := func(t *testing.T, sessionsBefore int64, body string, res *http.Response, status int, reason string) {
+				t.Helper()
+				if !k.api && !k.spa {
+					// The browser is redirected to the error UI, which returns the error.
+					require.Contains(t, res.Request.URL.String(), errTS.URL, "%s", body)
+					assert.EqualValues(t, status, gjson.Get(body, "code").Int(), "%s", body)
+					assert.Equal(t, reason, gjson.Get(body, "reason").String(), "%s", body)
+				} else {
+					assert.Equal(t, status, res.StatusCode, "%s", body)
+					assert.Equal(t, reason, gjson.Get(body, "error.reason").String(), "%s", body)
+				}
+				assert.Equal(t, sessionsBefore, sessionCount(t), "no session may be saved")
+			}
+
+			username := "first-login-" + k.name
+
 			t.Run("case=first login", func(t *testing.T) {
-				body, res := login(t)
-				assertLoggedInAsSavedIdentity(t, body, res)
+				body, res := login(t, username)
+				assertLoggedInAsSavedIdentity(t, username, body, res)
 			})
 
 			t.Run("case=returning login", func(t *testing.T) {
-				body, res := login(t)
-				assertLoggedInAsSavedIdentity(t, body, res)
+				body, res := login(t, username)
+				assertLoggedInAsSavedIdentity(t, username, body, res)
+			})
+
+			t.Run("case=hook answers with an identity that does not exist", func(t *testing.T) {
+				sessionsBefore := sessionCount(t)
+				body, res := login(t, missingIdentityPrefix+k.name)
+				assertLoginFailed(t, sessionsBefore, body, res, http.StatusInternalServerError,
+					"An after login hook answered with the ID of an identity that does not exist.")
+			})
+
+			t.Run("case=hook answers with an inactive identity", func(t *testing.T) {
+				sessionsBefore := sessionCount(t)
+				body, res := login(t, inactiveIdentityPrefix+k.name)
+				assertLoginFailed(t, sessionsBefore, body, res, http.StatusUnauthorized, "This account was disabled.")
 			})
 		})
 	}
