@@ -4,12 +4,16 @@
 package webauthn_test
 
 import (
+	"encoding/json"
+	"net/http"
 	"testing"
 
+	"github.com/gofrs/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 
+	"github.com/ory/kratos/driver"
 	"github.com/ory/kratos/driver/config"
 	"github.com/ory/kratos/identity"
 	"github.com/ory/kratos/internal"
@@ -28,6 +32,8 @@ func TestWebAuthnLoginEvents(t *testing.T) {
 	publicTS, _ := testhelpers.NewKratosServerWithRouters(t, reg, router, x.NewRouterAdmin())
 	errTS := testhelpers.NewErrorTestServer(t, reg)
 	uiTS := testhelpers.NewLoginUIFlowEchoServer(t, reg)
+	// A successful browser login redirects to this server, which echoes the session.
+	_ = testhelpers.NewRedirSessionEchoTS(t, reg)
 	conf.MustSet(ctx, config.ViperKeySelfServiceErrorUI, errTS.URL+"/error-ts")
 	conf.MustSet(ctx, config.ViperKeySelfServiceLoginUI, uiTS.URL+"/login-ts")
 	testhelpers.SetDefaultIdentitySchema(conf, "file://./stub/login.schema.json")
@@ -73,6 +79,59 @@ func TestWebAuthnLoginEvents(t *testing.T) {
 				assert.NotContains(t, string(e.Raw), gjson.GetBytes(loginFixtureSuccessResponseInvalid, "response.clientDataJSON").String())
 				events.AssertNone(t)
 			})
+
+			t.Run("case=an accepted second factor sends a login success event at aal2", func(t *testing.T) {
+				id := createIdentityFromLoginFixture(t, reg, loginFixtureSuccessV1Credentials)
+				hc := testhelpers.NewHTTPClientWithIdentitySessionCookie(t, reg, id)
+
+				f := testhelpers.InitializeLoginFlowViaBrowser(t, hc, publicTS, false, k.spa, false, false,
+					testhelpers.InitFlowWithAAL(identity.AuthenticatorAssuranceLevel2))
+				// The recorded assertion answers the challenge in this internal
+				// context, so the flow must carry it.
+				stored, err := reg.LoginFlowPersister().GetLoginFlow(ctx, uuid.FromStringOrNil(f.Id))
+				require.NoError(t, err)
+				stored.InternalContext = loginFixtureSuccessV1Context
+				require.NoError(t, reg.LoginFlowPersister().UpdateLoginFlow(ctx, stored))
+
+				values := testhelpers.SDKFormFieldsToURLValues(f.Ui.Nodes)
+				values.Set("identifier", loginFixtureSuccessEmail)
+				values.Set(node.WebAuthnLogin, string(loginFixtureSuccessV1Response))
+				body, res := testhelpers.LoginMakeRequest(t, false, k.spa, f, hc, values.Encode())
+				require.Equal(t, http.StatusOK, res.StatusCode, "%s", body)
+
+				e := events.Next(t)
+				assert.Equal(t, login.EventTypeLogin, e.Type)
+				assert.Equal(t, login.EventResultSuccess, e.Result)
+				assert.Equal(t, identity.CredentialsTypeWebAuthn, e.Method)
+				assert.Equal(t, identity.AuthenticatorAssuranceLevel2, e.RequestedAAL)
+				assert.Equal(t, identity.AuthenticatorAssuranceLevel2, e.AAL)
+				require.NotNil(t, e.IdentityID)
+				assert.Equal(t, id.ID, *e.IdentityID)
+				require.NotNil(t, e.SessionID)
+
+				// The assertion never reaches the receiver.
+				assert.False(t, gjson.GetBytes(e.Raw, node.WebAuthnLogin).Exists(), "%s", e.Raw)
+				assert.NotContains(t, string(e.Raw), gjson.GetBytes(loginFixtureSuccessV1Response, "response.signature").String())
+				events.AssertNone(t)
+			})
 		})
 	}
+}
+
+// createIdentityFromLoginFixture saves the identity of the recorded WebAuthn
+// login fixtures with the given WebAuthn credentials (version 1). It replaces
+// an identity saved earlier from the same fixture.
+func createIdentityFromLoginFixture(t *testing.T, reg driver.Registry, credentials []byte) *identity.Identity {
+	var id identity.Identity
+	require.NoError(t, json.Unmarshal(loginFixtureSuccessIdentity, &id))
+	id.SetCredentials(identity.CredentialsTypeWebAuthn, identity.Credentials{
+		Identifiers: []string{loginFixtureSuccessEmail},
+		Config:      credentials,
+		Type:        identity.CredentialsTypeWebAuthn,
+		Version:     1,
+	})
+
+	_ = reg.PrivilegedIdentityPool().DeleteIdentity(ctx, id.ID)
+	require.NoError(t, reg.PrivilegedIdentityPool().CreateIdentity(ctx, &id))
+	return &id
 }

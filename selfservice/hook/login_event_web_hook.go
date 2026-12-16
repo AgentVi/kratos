@@ -57,16 +57,15 @@ func NewLoginEventWebHook(deps loginEventWebHookDependencies, conf json.RawMessa
 
 // NotifyLoginEvent queues the delivery of e and returns right away. If the
 // queue is full, it drops e and logs the same warning as for a delivery that
-// gave up.
+// gave up or panicked.
 func (h *LoginEventWebHook) NotifyLoginEvent(ctx context.Context, e *login.Event) {
 	// The delivery outlives the request, which ends as soon as the login
 	// response is written. The dispatcher keeps the request's values, which
 	// the configuration and tracing need, but not its cancellation.
-	queued := h.deps.LoginEventDispatcher(ctx).Enqueue(ctx, func(ctx context.Context) {
-		if err := h.deliver(ctx, e); err != nil {
-			h.logDeliveryFailure(e, err)
-		}
-	})
+	queued := h.deps.LoginEventDispatcher(ctx).Enqueue(ctx,
+		func(ctx context.Context) error { return h.deliver(ctx, e) },
+		func(err error) { h.logDeliveryFailure(e, err) },
+	)
 	if !queued {
 		h.logDeliveryFailure(e, ErrLoginEventQueueFull)
 	}

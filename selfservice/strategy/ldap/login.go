@@ -80,10 +80,35 @@ func ldapLoginFailure(err error) (login.Failure, bool) {
 	return failure, true
 }
 
-// knownIdentityID returns the ID of the identity with the LDAP identifier, or
-// uuid.Nil if there is none or it can't be looked up.
-func (s *Strategy) knownIdentityID(r *http.Request, identifier string) uuid.UUID {
-	i, _, err := s.d.PrivilegedIdentityPool().FindByCredentialsIdentifier(r.Context(), s.ID(), identifier)
+// knownIdentityID returns the ID of the identity behind a failed LDAP login,
+// for the login event.
+//
+//   - It returns uuid.Nil without a database lookup when no login notification
+//     hook is configured, because nothing would read the ID.
+//   - When the directory found the user (user has a DN), it looks the identity
+//     up by the user's username attribute, as a successful login does. The
+//     directory may match the typed identifier in another case.
+//   - Otherwise it looks the identity up by typedIdentifier.
+//   - It returns uuid.Nil if there is no such identity or it can't be looked up.
+func (s *Strategy) knownIdentityID(r *http.Request, typedIdentifier string, user ldapclient.Entry) uuid.UUID {
+	ctx := r.Context()
+	if len(s.d.Config().SelfServiceFlowLoginNotificationHooks(ctx)) == 0 {
+		return uuid.Nil
+	}
+
+	identifier := typedIdentifier
+	if user.DN != "" {
+		conf, err := s.Config(ctx)
+		if err != nil {
+			s.d.Logger().WithError(err).Warn("Could not look up the identity of a failed LDAP login.")
+			return uuid.Nil
+		}
+		if username := user.GetAttributeValue(conf.UserSearch.Username); username != "" {
+			identifier = username
+		}
+	}
+
+	i, _, err := s.d.PrivilegedIdentityPool().FindByCredentialsIdentifier(ctx, s.ID(), identifier)
 	if err != nil {
 		if !errors.Is(err, sqlcon.ErrNoRows) {
 			s.d.Logger().WithError(err).Warn("Could not look up the identity of a failed LDAP login.")
@@ -120,7 +145,7 @@ func (s *Strategy) Login(w http.ResponseWriter, r *http.Request, f *login.Flow, 
 	if err != nil {
 		s.d.Logger().WithError(err).Error()
 		if failure, ok := ldapLoginFailure(err); ok {
-			failure.IdentityID = s.knownIdentityID(r, p.Identifier)
+			failure.IdentityID = s.knownIdentityID(r, p.Identifier, user)
 			f.RecordFailure(failure)
 		}
 		return nil, s.handleLoginError(w, r, f, &p, ldapLoginError(err))

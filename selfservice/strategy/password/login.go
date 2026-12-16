@@ -93,12 +93,14 @@ func (s *Strategy) Login(w http.ResponseWriter, r *http.Request, f *login.Flow, 
 	}
 
 	if err := hash.Compare(r.Context(), []byte(p.Password), []byte(o.HashedPassword)); err != nil {
-		f.RecordFailure(login.Failure{
-			Result:       login.EventResultDenied,
-			Reason:       login.ReasonInvalidCredentials,
-			ReasonDetail: login.ReasonDetailWrongPassword,
-			IdentityID:   i.ID,
-		})
+		if isWrongPassword(err) {
+			f.RecordFailure(login.Failure{
+				Result:       login.EventResultDenied,
+				Reason:       login.ReasonInvalidCredentials,
+				ReasonDetail: login.ReasonDetailWrongPassword,
+				IdentityID:   i.ID,
+			})
+		}
 		return nil, s.handleLoginError(w, r, f, &p, errors.WithStack(schema.NewInvalidCredentialsError()))
 	}
 
@@ -182,4 +184,25 @@ func (s *Strategy) PopulateLoginMethod(r *http.Request, requestedAAL identity.Au
 	sr.UI.GetNodes().Append(node.NewInputField("method", "password", node.PasswordGroup, node.InputAttributeTypeSubmit).WithMetaLabel(text.NewInfoLogin()))
 
 	return nil
+}
+
+// isWrongPassword reports whether err, an error of hash.Compare, means that
+// the submitted password does not match the stored hash. Two errors do:
+//
+//   - a mismatch;
+//   - a password policy violation, which bcrypt returns for a password longer
+//     than the 72 bytes it can check. Such a password can never match.
+//
+// Every other error means that Kratos could not check the password, for
+// example because the stored hash uses an unknown algorithm.
+func isWrongPassword(err error) bool {
+	if errors.Is(err, hash.ErrMismatchedHashAndPassword) {
+		return true
+	}
+	var validationErr *schema.ValidationError
+	if !errors.As(err, &validationErr) {
+		return false
+	}
+	_, isPolicyViolation := validationErr.Context.(*schema.ValidationErrorContextPasswordPolicyViolation)
+	return isPolicyViolation
 }

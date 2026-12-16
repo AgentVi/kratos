@@ -52,9 +52,11 @@ delivery per hook. A login only puts its event in the queue and never waits
 for a delivery. The workers start with the first login event that has a hook
 to go to, so Kratos without notification hooks starts none.
 
-A delivery is retried after a network error or a 5xx response, with the same
-`event_id` and an `Idempotency-Key` header that holds it. A delivery takes at
-most two minutes, including its retries. The two minutes start when a worker
+A delivery is retried after most network errors, a 429 response or a 5xx
+response other than 501, with the same `event_id` and an `Idempotency-Key`
+header that holds it. A TLS certificate from an unknown authority, too many
+redirects and any other response of 400 or above fail the delivery without a
+retry. A delivery takes at most two minutes, including its retries. The two minutes start when a worker
 takes the event, so time spent waiting in the queue does not count.
 
 Delivery is best effort. An event is lost:
@@ -62,6 +64,11 @@ Delivery is best effort. An event is lost:
 - when the queue is full, because every worker is busy and `queue_size`
   events wait already. The event is dropped at once, and the login goes on;
 - when the receiver is down for longer than the retries last;
+- when the delivery fails without a retry, as described above;
+- when Kratos cannot build the request, for example because the Jsonnet
+  `body` fails;
+- when the delivery panics. The worker recovers and goes on with the next
+  event;
 - when Kratos stops, together with every event that waits in the queue.
 
 Each lost event, apart from those lost when Kratos stops, logs the same
@@ -71,9 +78,10 @@ warning with its `event_id` and `event_type`:
 level=warning msg="Could not deliver the login event." error=... event_id=... event_type=...
 ```
 
-An alert on this message covers both a dropped event and a delivery that gave
-up. The `error` field tells them apart: `the login event queue is full` for a
-dropped event.
+An alert on this message covers a dropped event, a delivery that gave up and
+a delivery that panicked. The `error` field tells them apart: `the login event
+queue is full` for a dropped event, and an error that starts with `the login
+event delivery panicked` for a panic.
 
 The HTTP client is the one the web hooks use, so
 `clients.http.disallow_private_ip_ranges` applies.
@@ -109,14 +117,14 @@ The HTTP client is the one the web hooks use, so
 | `flow_id`, `flow_type` | The login flow, `api` or `browser` (SPA flows are `browser`). |
 | `method` | `password`, `ldap`, `totp`, `lookup_secret`, `webauthn`, ... |
 | `requested_aal` | The AAL the flow asked for. |
-| `aal` | Success: the AAL the session reached. MFA failure: the AAL of the existing session. Empty for a first factor failure. |
+| `aal` | Success: the AAL the session reached. MFA failure: the AAL of the existing session. Left out of the event for every other failure. |
 | `is_refresh` | Whether the flow was a re-authentication. |
 | `result` | `success`, `denied` (the login was rejected) or `failure` (Kratos could not decide). |
 | `reason`, `reason_detail` | Why a login failed, see below. |
 | `identity_id` | The identity, or `null` if Kratos does not know one. |
 | `claimed_identifier` | The identifier the user typed (password and LDAP). |
 | `session_id` | The saved session, on success only. |
-| `client_ip` | `httpx.ClientIP`, as stored for session devices: `True-Client-IP`, then `X-Forwarded-For`, then the remote address (including the port). |
+| `client_ip` | `httpx.ClientIP`, as stored for session devices: `True-Client-IP`, then `X-Real-IP`, then the last address in `X-Forwarded-For` that is not a private address (empty if every address in it is private). Only when the request has none of the three headers is it the remote address (including the port). Kratos takes the three headers from the request as it arrives. Unless the proxy in front of Kratos sets or removes them, a client can choose the `client_ip` of its own login. |
 | `user_agent` | The `User-Agent` header. |
 
 The event never contains a password, a TOTP or lookup code, a WebAuthn
@@ -134,7 +142,7 @@ Only these failures produce an event:
 | --- | --- | --- | --- | --- |
 | `login` | `denied` | `invalid_credentials` | `unknown_user` | Password: no identity has the identifier. LDAP: the directory has no such user. |
 | `login` | `denied` | `invalid_credentials` | `ambiguous_user` | LDAP: several directory entries match the username, also across search bases. |
-| `login` | `denied` | `invalid_credentials` | `wrong_password` | Password or LDAP: the password is wrong. |
+| `login` | `denied` | `invalid_credentials` | `wrong_password` | Password or LDAP: the password is wrong. A password longer than the 72 bytes bcrypt can check counts as wrong. |
 | `login` | `denied` | `identity_disabled` | | The identity is not active. |
 | `login` | `failure` | `ldap_unavailable` | | LDAP: dial, LDAPS or StartTLS handshake, service bind, user or group search failed. |
 | `login` | `denied` | `authorization_denied` | | An `after` login hook rejected the login, for example an `after` web hook with `response.parse`. |
@@ -146,14 +154,20 @@ The user always sees the same generic message for the `invalid_credentials`
 cases, `reason_detail` is only in the event.
 
 Expired flows, CSRF failures, invalid payloads, "already logged in",
-configuration problems and internal errors produce no event.
+configuration problems and internal errors produce no event. A stored
+password hash that Kratos cannot read, such as one of an unknown algorithm,
+is an internal error.
 
 `identity_id` of a failure:
 
 - Password, wrong password: the identity that has the identifier.
-- LDAP: the identity whose LDAP credentials have the identifier, looked up in
-  Kratos, also when the directory is unavailable. `null` if there is none,
-  for example before the first successful login.
+- LDAP, wrong password: the identity whose LDAP credentials have the user's
+  username as the directory stores it, as for a successful login. The user
+  may have typed it in another case.
+- LDAP, other failures: the identity whose LDAP credentials have the
+  identifier the user typed, also when the directory is unavailable.
+- LDAP: `null` if there is no such identity, for example before the first
+  successful login.
 - Disabled identity, hook rejection and MFA: the identity that logged in.
 
 If an `after` web hook creates the identity on a first LDAP login, the
@@ -173,7 +187,9 @@ success event carries the ID of that saved identity.
   when the handler recurses for an expired flow.
 - `selfservice/hook/login_event_web_hook.go`: the `web_hook` notifier. It
   queues the delivery, or logs the warning if the queue is full.
-- `selfservice/hook/login_event_dispatcher.go`: the queue and the workers.
+- `selfservice/hook/login_event_dispatcher.go`: the queue and the workers. A
+  worker recovers a panic in a delivery and reports it to the notifier as an
+  error.
 - `driver/registry_default_login.go`: `LoginEventNotifiers` builds the
   notifiers from the configuration on every call, so changes are picked up
   without a restart. `LoginEventDispatcher` creates the one dispatcher of the
@@ -197,8 +213,7 @@ it as the notification hook.
 ## Decisions
 
 - Delivery is best effort, with retries and no database outbox. Events can be
-  lost when the queue is full or Kratos stops, as described under
-  [Delivery](#delivery).
+  lost in the cases listed under [Delivery](#delivery).
 - Kratos reports `authorization_denied` when an `after` hook rejects a login,
   so the hook itself need not report it.
 - Kratos sends `client_ip`. Whether to store it is up to the receiver.

@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gofrs/uuid"
@@ -231,6 +232,18 @@ func TestLDAPLoginEvents(t *testing.T) {
 				require.NotNil(t, e.IdentityID)
 				assert.Equal(t, identityIDOf(t, username), *e.IdentityID)
 				assert.NotContains(t, string(e.Raw), "not-the-password")
+				events.AssertNone(t)
+			})
+
+			t.Run("case=wrong password with the username in another case carries the identity", func(t *testing.T) {
+				typed := strings.ToUpper(username)
+				submit(t, k, typed, "not-the-password")
+
+				e := events.Next(t)
+				assert.Equal(t, login.ReasonDetailWrongPassword, e.ReasonDetail)
+				assert.Equal(t, typed, e.ClaimedIdentifier)
+				require.NotNil(t, e.IdentityID, "the directory found the user, so the identity is known")
+				assert.Equal(t, identityIDOf(t, username), *e.IdentityID)
 				events.AssertNone(t)
 			})
 		})

@@ -202,6 +202,13 @@ func (s *Strategy) closeLDAPConnection(connection ldapConnection) {
 	}
 }
 
+// ldapLogin finds the directory entry for username and checks password with a
+// bind as that entry.
+//
+//   - On success it returns the entry and its groups.
+//   - On an invalid-credentials bind it returns the entry it found with the
+//     error, so that a caller can name the user whose password was wrong.
+//   - On every other error the entry is empty.
 func (s *Strategy) ldapLogin(ctx context.Context, username string, password string) (user ldapclient.Entry, groups []*ldapclient.Entry, err error) {
 	configuration, err := s.Config(ctx)
 	if err != nil {
@@ -234,7 +241,7 @@ func (s *Strategy) ldapLogin(ctx context.Context, username string, password stri
 
 	if err := s.verifyLDAPPassword(configuration, user.DN, password); err != nil {
 		if ldapclient.IsErrorWithCode(err, ldapclient.LDAPResultInvalidCredentials) {
-			return noEntry, noEntries, err
+			return user, noEntries, err
 		}
 		return noEntry, noEntries, newLDAPOperationalError(err)
 	}

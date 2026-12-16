@@ -6,6 +6,7 @@ package hook_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -172,19 +173,21 @@ func TestLoginEventDispatcher(t *testing.T) {
 		d := hook.NewLoginEventDispatcherWithTimeout(1, 1, timeout)
 
 		busy, release := make(chan struct{}), make(chan struct{})
-		require.True(t, d.Enqueue(context.Background(), func(context.Context) {
+		require.True(t, d.Enqueue(context.Background(), func(context.Context) error {
 			close(busy)
 			<-release
-		}))
+			return nil
+		}, failNow(t)))
 		<-busy // The only worker is busy now.
 
 		started := make(chan time.Time, 1)
 		deadline := make(chan time.Time, 1)
-		require.True(t, d.Enqueue(context.Background(), func(ctx context.Context) {
+		require.True(t, d.Enqueue(context.Background(), func(ctx context.Context) error {
 			started <- time.Now()
 			dl, _ := ctx.Deadline()
 			deadline <- dl
-		}))
+			return nil
+		}, failNow(t)))
 
 		time.Sleep(200 * time.Millisecond)
 		close(release)
@@ -200,12 +203,62 @@ func TestLoginEventDispatcher(t *testing.T) {
 		cancel()
 
 		done := make(chan error, 1)
-		require.True(t, d.Enqueue(ctx, func(ctx context.Context) {
+		require.True(t, d.Enqueue(ctx, func(ctx context.Context) error {
 			assert.Equal(t, "value", ctx.Value(key{}))
 			done <- ctx.Err()
-		}))
+			return nil
+		}, failNow(t)))
 		assert.NoError(t, <-done)
 	})
+
+	t.Run("case=a delivery that returns an error is reported to its job", func(t *testing.T) {
+		d := hook.NewLoginEventDispatcher(1, 1)
+		deliveryErr := errors.New("delivery failed")
+
+		failed := make(chan error, 1)
+		require.True(t, d.Enqueue(context.Background(),
+			func(context.Context) error { return deliveryErr },
+			func(err error) { failed <- err },
+		))
+
+		assert.ErrorIs(t, receive(t, failed), deliveryErr)
+	})
+
+	t.Run("case=a panicking delivery is reported and the worker runs the next job", func(t *testing.T) {
+		d := hook.NewLoginEventDispatcher(1, 2)
+
+		failed := make(chan error, 1)
+		require.True(t, d.Enqueue(context.Background(),
+			func(context.Context) error { panic("delivery panicked") },
+			func(err error) { failed <- err },
+		))
+		next := make(chan struct{})
+		require.True(t, d.Enqueue(context.Background(), func(context.Context) error {
+			close(next)
+			return nil
+		}, failNow(t)))
+
+		assert.ErrorContains(t, receive(t, failed), "delivery panicked")
+		receive(t, next)
+	})
+}
+
+// failNow returns a failure callback for a job that must not fail.
+func failNow(t *testing.T) func(err error) {
+	return func(err error) { assert.Fail(t, "the job failed", "%+v", err) }
+}
+
+// receive waits for a value on ch, and fails the test if none arrives.
+func receive[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "nothing arrived")
+		var zero T
+		return zero
+	}
 }
 
 func TestLoginEventDispatcherRegistry(t *testing.T) {

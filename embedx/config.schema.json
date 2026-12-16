@@ -260,7 +260,7 @@
             },
             "max_retries": {
               "type": "integer",
-              "description": "How often a delivery that failed with a network error or a 5xx response is retried.",
+              "description": "How often a delivery that failed with a network error, a 429 response or a 5xx response other than 501 is retried.",
               "minimum": 0,
               "maximum": 10,
               "default": 2

@@ -170,9 +170,15 @@ selfservice:
       #         url: http://127.0.0.1:4455/api/audit/login-events
       #         # Optional. The same `auth` option as the regular web_hook
       #         # (api_key or basic_auth), if the receiver checks a credential.
+      #         # auth:
+      #         #   type: api_key
+      #         #   config:
+      #         #     name: Authorization
+      #         #     value: Bearer CHANGE-ME
+      #         #     in: header
       #         # Optional. Without a body the event is sent as it is.
       #         # body: file:///etc/config/kratos/login_event.jsonnet
-      #         # Retries after a network error or a 5xx response.
+      #         # Retries after a network error, a 429 or a 5xx other than 501.
       #         max_retries: 2
 
     registration:

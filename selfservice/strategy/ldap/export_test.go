@@ -20,8 +20,9 @@ type FakeDirectoryUser struct {
 }
 
 // FakeDirectory is an in-memory LDAP directory for tests in other packages.
-// Users are found by `(<username attribute>=<name>)` below UserBaseDN, group
-// searches find nothing.
+// Users are found by `(<username attribute>=<name>)` below UserBaseDN, and the
+// name matches in any case, as in a real directory. A found entry carries the
+// name in the case SetUser stored it. Group searches find nothing.
 type FakeDirectory struct {
 	ServiceDN         string
 	ServicePassword   string
@@ -87,8 +88,9 @@ func (c *fakeDirectoryConnection) SearchWithPaging(r *ldapclient.SearchRequest, 
 	if !strings.EqualFold(r.BaseDN, c.d.UserBaseDN) {
 		return result, nil
 	}
+	filter := strings.ToLower(r.Filter)
 	for name, u := range c.d.users {
-		if strings.Contains(r.Filter, "("+c.d.UsernameAttribute+"="+ldapclient.EscapeFilter(name)+")") {
+		if strings.Contains(filter, strings.ToLower("("+c.d.UsernameAttribute+"="+ldapclient.EscapeFilter(name)+")")) {
 			result.Entries = append(result.Entries, &ldapclient.Entry{
 				DN:         u.DN,
 				Attributes: []*ldapclient.EntryAttribute{{Name: c.d.UsernameAttribute, Values: []string{name}}},
