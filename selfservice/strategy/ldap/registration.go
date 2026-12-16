@@ -1,4 +1,4 @@
-// Copyright © 2024 Irisity AB
+// Copyright © 2024-2026 Irisity AB
 // SPDX-License-Identifier: Apache-2.0
 
 package ldap
@@ -11,8 +11,10 @@ import (
 
 	ldap "github.com/go-ldap/ldap/v3"
 	"github.com/ory/kratos/identity"
+	"github.com/ory/kratos/selfservice/flow"
 	"github.com/ory/kratos/selfservice/flow/registration"
 	"github.com/ory/kratos/x"
+	"github.com/pkg/errors"
 )
 
 const (
@@ -35,18 +37,10 @@ func (s *Strategy) PopulateRegistrationMethod(r *http.Request, f *registration.F
 	return nil
 }
 
-func (s *Strategy) Register(w http.ResponseWriter, r *http.Request, f *registration.Flow, i *identity.Identity) (err error) {
-	if err := r.ParseForm(); err != nil {
-		s.d.Logger().WithRequest(r).WithError(err)
-		return err
-	}
-
-	_, err = s.validateFlow(r.Context(), r, f.ID)
-	if err != nil {
-		return s.handleError(w, r, f, nil, err)
-	}
-
-	return nil
+// Register declines every registration submission, so that the registration handler moves on to the next strategy.
+// LDAP users are not registered through the registration flow. The login flow and its after-login webhook create them.
+func (s *Strategy) Register(_ http.ResponseWriter, _ *http.Request, _ *registration.Flow, _ *identity.Identity) error {
+	return errors.WithStack(flow.ErrStrategyNotResponsible)
 }
 
 func (s *Strategy) extractIdentityTraits(ctx context.Context, user ldap.Entry, groups []*ldap.Entry) (rawjson string, err error) {

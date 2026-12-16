@@ -1602,7 +1602,7 @@
                   "description": "LDAP Configuration",
                   "properties": {
                     "schema_id": {
-                      "description": "Sets the identity traits schema id, if not set default schema will be used" ,
+                      "description": "The identity schema ID for a user who logs in for the first time. Defaults to \"ldap\".",
                       "type": "string"
                     },
                     "ldap_url": {

@@ -1,4 +1,5 @@
 // Copyright © 2023 Ory Corp
+// Modifications Copyright © 2026 Irisity AB
 // SPDX-License-Identifier: Apache-2.0
 
 package identity_test
@@ -137,6 +138,26 @@ func TestHandler(t *testing.T) {
 				i.SchemaID = "does-not-exist"
 				res := send(t, ts, "POST", "/identities", http.StatusBadRequest, &i)
 				assert.Contains(t, res.Get("error.reason").String(), "does-not-exist", "%s", res)
+			})
+		}
+	})
+
+	t.Run("case=should fail to create an ldap identity without a string loginId", func(t *testing.T) {
+		for name, traits := range map[string]string{
+			"no traits":          ``,
+			"traits not object":  `["alice"]`,
+			"missing loginId":    `{}`,
+			"non-string loginId": `{"loginId":5}`,
+			"empty loginId":      `{"loginId":""}`,
+		} {
+			t.Run("traits="+name, func(t *testing.T) {
+				i := identity.CreateIdentityBody{SchemaID: "ldap"}
+				if traits != "" {
+					i.Traits = json.RawMessage(traits)
+				}
+
+				res := send(t, adminTS, "POST", "/identities", http.StatusBadRequest, &i)
+				assert.Contains(t, res.Get("error.reason").String(), "ldap", "%s", res)
 			})
 		}
 	})

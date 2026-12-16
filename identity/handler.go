@@ -1,5 +1,5 @@
 // Copyright © 2023 Ory Corp
-// Modifications Copyright © 2024 Irisity AB
+// Modifications Copyright © 2024-2026 Irisity AB
 // SPDX-License-Identifier: Apache-2.0
 
 package identity
@@ -520,12 +520,15 @@ func (h *Handler) identityFromCreateIdentityBody(ctx context.Context, cr *Create
 	if i.SchemaID == CredentialsTypeLDAP.String() {
 		var traits map[string]interface{}
 
-		err := json.Unmarshal(i.Traits, &traits)
-		if err != nil {
-			return nil, err
+		if err := json.Unmarshal(i.Traits, &traits); err != nil {
+			return nil, errors.WithStack(herodot.ErrBadRequest.WithReasonf("An identity with schema %q must have traits that are a JSON object.", CredentialsTypeLDAP).WithWrap(err))
 		}
 
-		loginId := traits["loginId"].(string)
+		loginId, ok := traits["loginId"].(string)
+		if !ok || loginId == "" {
+			return nil, errors.WithStack(herodot.ErrBadRequest.WithReasonf("An identity with schema %q must have a non-empty string trait \"loginId\".", CredentialsTypeLDAP))
+		}
+
 		cred, err := h.newLDAPCredentials(loginId)
 		if err != nil {
 			return nil, err

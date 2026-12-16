@@ -1,4 +1,4 @@
-// Copyright © 2024 Irisity AB
+// Copyright © 2024-2026 Irisity AB
 // SPDX-License-Identifier: Apache-2.0
 
 package ldap
@@ -27,8 +27,8 @@ func (s *Strategy) RegisterLoginRoutes(r *x.RouterPublic) {
 
 func (s *Strategy) handleLoginError(w http.ResponseWriter, r *http.Request, f *login.Flow, payload *submitSelfServiceLoginFlowWithLDAPMethodBody, err error) error {
 	if f != nil {
-		f.UI.Nodes.ResetNodes("password")
-		f.UI.Nodes.SetValueAttribute("identifier", payload.Identifier)
+		f.UI.Nodes.ResetNodes("ldap_password")
+		f.UI.Nodes.SetValueAttribute("ldap_identifier", payload.Identifier)
 		if f.Type == flow.TypeBrowser {
 			f.UI.SetCSRF(s.d.GenerateCSRFToken(r))
 		}
@@ -92,7 +92,7 @@ func (s *Strategy) Login(w http.ResponseWriter, r *http.Request, f *login.Flow, 
 		// --> (Login failed)
 
 		// TODO! Its also possible to start Registration flow to register a new identity if the authentication success, shall we add that possibility and it to the ldap flow config?
-		i = identity.NewIdentity(identity.CredentialsTypeLDAP.String())
+		i = identity.NewIdentity(newUserSchemaID(conf))
 	} else if conf.UpdateUserIdentity.Enabled &&
 		time.Now().After(i.UpdatedAt.Add(conf.UpdateUserIdentity.RefreshTime.Duration)) {
 		traits, err := s.extractIdentityTraits(r.Context(), user, groups)
@@ -122,6 +122,16 @@ func (s *Strategy) Login(w http.ResponseWriter, r *http.Request, f *login.Flow, 
 	}
 
 	return i, nil
+}
+
+// newUserSchemaID returns the identity schema for a user that has no identity yet.
+// It is the configured schema_id, or "ldap" when schema_id is not set.
+func newUserSchemaID(conf *Configuration) string {
+	if conf.SchemaId == "" {
+		return identity.CredentialsTypeLDAP.String()
+	}
+
+	return conf.SchemaId
 }
 
 func (s *Strategy) PopulateLoginMethod(r *http.Request, requestedAAL identity.AuthenticatorAssuranceLevel, sr *login.Flow) error {
