@@ -92,11 +92,12 @@ selfservice:
 - requires at least one `group_search.user_matchers` entry when
   `groups_from_user_memberof` is `false`.
 
-Any validation failure surfaces as `herodot.ErrInternalServerError` ("Invalid
-LDAP configuration"). The same mutual-exclusivity rule for `base_dn`/`base_dns`
-is also enforced directly in `embedx/config.schema.json` via a `not: {required: [...]}`
-constraint on both `user_search` and `group_search`, so a bad config is
-rejected at config-load time, not just on first login.
+`Strategy.Config` runs on every login, not at startup, so Kratos starts with
+an invalid LDAP configuration and every LDAP login then fails with
+`herodot.ErrInternalServerError` ("Invalid LDAP configuration"). Only the
+mutual-exclusivity rule for `base_dn`/`base_dns` is checked when the config is
+loaded, because `embedx/config.schema.json` also enforces it with a
+`not: {required: [...]}` constraint on both `user_search` and `group_search`.
 
 ### Single base vs. multiple search bases
 
@@ -115,15 +116,16 @@ merges results.
 `tls.go` owns everything about transport security. `Strategy.Config` resolves
 the block once per call into two unexported fields on `Configuration`:
 `resolvedTLSMode` and `resolvedTLSConfig` (nil when the connection is not
-encrypted). Certificates are read there rather than at dial time, so an
-unreadable file or malformed PEM surfaces as an "Invalid LDAP configuration"
-error instead of a login-time failure.
+encrypted). Because `Strategy.Config` runs on every login, the certificate
+files are read on every login too. A replaced certificate file takes effect
+without a restart. An unreadable file or malformed PEM fails each login with an
+"Invalid LDAP configuration" error rather than a TLS handshake error.
 
 **Modes.** `mode` is optional. When omitted it is derived from the `ldap_url`
 scheme — `ldaps://` → `ldaps`, anything else → `insecure_plaintext` — which
 reproduces the behaviour of configurations written before this block existed.
 Setting it explicitly is what a hardened deployment does, and a mode that
-contradicts the URL scheme is rejected at config-load time: `starttls` requires
+contradicts the URL scheme is rejected as an invalid configuration: `starttls` requires
 an `ldap://` URL (go-ldap would otherwise fail with "already encrypted") and
 `ldaps` requires an `ldaps://` URL (which would otherwise connect in
 plaintext).
@@ -156,7 +158,7 @@ Other details: `min_version` defaults to TLS 1.2 and only needs lowering for
 legacy directory servers; `ca_cert` falls back to the system trust store when
 unset; `client_cert`/`client_key` must be configured together and both use the
 same form, either `path` or `base64`; `insecure_skip_verify` logs a warning
-once per process.
+once per process when the connection uses TLS.
 
 ## Login flow (`ldap.go` + `login.go`)
 
@@ -174,11 +176,16 @@ which does the following, all using **one LDAP connection** dialed once with
    `(&(username=<escaped identifier>)<user_search.filter>)` via
    `combineLDAPFilters`, then runs a paged search (`SearchWithPaging`, page
    size 500, `NeverDerefAliases`, 8s server-side time limit) against every
-   resolved `user_search` base. Zero matches across all bases →
-   `errLDAPUserNotFound`. More than one match (including across different
-   bases) → `errLDAPMultipleUsersFound`, so a directory that is misconfigured
-   to contain duplicate usernames fails closed instead of picking one
-   arbitrarily.
+   resolved `user_search` base. A base for which the directory answers
+   `noSuchObject` is skipped and logged as a warning, so a renamed or removed
+   branch does not lock out the users in the other bases. Zero matches across
+   all bases → `errLDAPUserNotFound`. The same entry returned by overlapping
+   bases, such as a branch and its parent, counts once (DNs are compared
+   case-insensitively). Entries with different DNs → `errLDAPMultipleUsersFound`,
+   so a directory that is misconfigured to contain duplicate usernames fails
+   closed instead of picking one arbitrarily. An empty password is rejected
+   with `errLDAPEmptyPassword` before any of these steps, without contacting
+   the directory.
 3. **Verify the password** (`verifyLDAPPassword`): opens a *second*, throwaway
    connection and attempts `Bind(user.DN, password)` on it. A separate
    connection is used deliberately so the service connection (still bound as
@@ -244,15 +251,18 @@ portable: it works identically on OpenLDAP and Active Directory, and it
 resolves a group regardless of where it lives in the tree — it does **not**
 require the group to be under the configured `group_search.base_dn`/`base_dns`
 (those settings are unused in this mode; only `group_search.filter` and
-`group_search.name_attr` apply). A `memberOf` DN that no longer exists is
-silently skipped; more than one entry for the same DN (which should be
-impossible in a correctly behaving directory) is treated as an error.
+`group_search.name_attr` apply). A `memberOf` DN for which the directory
+answers `noSuchObject` (a deleted group, or one the service account cannot
+read) or a referral (a group in another Active Directory domain) is skipped
+and logged as a warning. A group that exists but does not match
+`group_search.filter` is skipped without a log. More than one entry for the
+same DN (which should be impossible in a correctly behaving directory) is
+treated as an error.
 
 Only **direct** `memberOf` values are expanded — Active Directory's nested
 group membership and a user's primary group (via `primaryGroupID`) are
-intentionally not resolved. This is documented as deliberate, deferred
-follow-up work (see `PLANS.md` and the field comment on
-`GroupSearch.GroupsFromUserMemberOf`).
+intentionally not resolved. This is deliberate, deferred follow-up work (see
+the field comment on `GroupSearch.GroupsFromUserMemberOf`).
 
 Regardless of mode, only the DN and `group_search.name_attr` value are
 fetched per group (`ldapGroupSearchAttributes`) — the full entry isn't
@@ -282,11 +292,16 @@ generic across arbitrary identity schemas.
   directory/connection/search failure as opposed to a credentials problem.
   `isLDAPOperationalError` unwraps via `errors.As` to detect it anywhere in
   an error chain. These map to a 503-style "service unavailable" response.
-- `errLDAPUserNotFound` and `errLDAPMultipleUsersFound` are sentinel errors
-  (`errors.New`, matched with `errors.Is`) that both map to the generic
-  "invalid credentials" response, alongside an actual LDAP invalid-password
-  bind result — so an attacker cannot distinguish "wrong password" from
-  "no such user" from "directory has duplicate accounts for this username".
+- `errLDAPUserNotFound`, `errLDAPMultipleUsersFound` and `errLDAPEmptyPassword`
+  are sentinel errors (`errors.New`, matched with `errors.Is`) that all map to
+  the generic "invalid credentials" response, alongside an actual LDAP
+  invalid-password bind result — so an attacker cannot distinguish "wrong
+  password" from "no such user" from "directory has duplicate accounts for
+  this username". `ldapLogin` checks for an empty password before it contacts
+  the directory. go-ldap rejects an empty password with its own error code
+  (206), not with invalid credentials. Without the early check, that code
+  would count as an operational error, and only a username that exists would
+  get the 503.
 
 ## Connections, paging, and timeouts
 
@@ -322,9 +337,12 @@ package.
 `ldap_test.go` exercises this package against a mock `ldapConnection`
 (`ldapConnectionMock`) rather than a real directory, covering: filter
 construction for both group-resolution modes, multi-base search and
-de-duplication, paging/partial-result handling, timeout/dial-failure wiring,
-duplicate-user and duplicate-`memberOf`-DN handling, config decoding of
-`base_dns`, the `Config → validate → resolveLDAPSearchBases` chain, and the
+de-duplication, discarding a partial result that comes with an error,
+skipping a search base or `memberOf` group the directory cannot resolve,
+timeout/dial-failure wiring, error classification for each bind and search
+step, duplicate-user and duplicate-`memberOf`-DN handling, the `validate()`
+rejections, config decoding of `base_dns`, the
+`Config → validate → resolveLDAPSearchBases` chain, and the
 TLS wiring (dial options per mode, StartTLS ordering relative to bind, and the
 fail-closed behaviour on a failed upgrade).
 `embedx/embedx_test.go` additionally verifies that the JSON schema itself
@@ -439,6 +457,8 @@ the most likely to affect a real deployment.
   identity" branch inside `login.go`'s `Login`, intended to be completed by
   an `after` login webhook.
 - `Strategy.Config` re-decodes and re-validates the configuration (including
-  recompiling both LDAP filters) on every call, and it is called more than
-  once per login request. This is a minor efficiency cost on the
-  authentication hot path, not a correctness issue.
+  recompiling both LDAP filters and reading the certificate files) on every
+  call, and it is called more than once per login request. This is a minor
+  efficiency cost on the authentication hot path. It also means an invalid
+  configuration is not reported at startup: Kratos starts, and every LDAP
+  login fails until the configuration is fixed.

@@ -10,6 +10,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -359,7 +360,7 @@ func TestLDAPGroupsFromUserMemberOf_OneKnownAndOneMissingGroup_ShouldReturnKnown
 			return &ldapclient.SearchResult{Entries: []*ldapclient.Entry{knownGroup}}, nil
 		}
 		assert.Equal(t, missingGroupDN, searchRequest.BaseDN)
-		return &ldapclient.SearchResult{}, nil
+		return &ldapclient.SearchResult{}, ldapclient.NewError(ldapclient.LDAPResultNoSuchObject, stderrors.New("no such object"))
 	}}
 
 	// Act
@@ -831,4 +832,252 @@ func TestLDAPLogin_StartTLSFailure_ShouldFailClosedWithoutBinding(t *testing.T) 
 	expected := pkgerrors.Cause(schema.NewLDAPStatusServiceUnavailable()).(*schema.ValidationError)
 	actual := pkgerrors.Cause(ldapLoginError(err)).(*schema.ValidationError)
 	assert.Equal(t, expected.Messages[0].Text, actual.Messages[0].Text)
+}
+
+func TestLDAPGroupsFromUserMemberOf_GroupInAnotherDomain_ShouldSkipReferral(t *testing.T) {
+	// Arrange
+	ldapConfig := newLDAPTestConfiguration()
+	ldapConfig.GroupSearch.GroupsFromUserMemberOf = true
+	user := newLDAPTestUser()
+	knownGroupDN := "CN=Administrators,OU=Groups,DC=example,DC=com"
+	otherDomainGroupDN := "CN=Universal,OU=Groups,DC=other,DC=example,DC=com"
+	user.Attributes = append(user.Attributes, &ldapclient.EntryAttribute{
+		Name:   "memberOf",
+		Values: []string{otherDomainGroupDN, knownGroupDN},
+	})
+	knownGroup := &ldapclient.Entry{DN: knownGroupDN}
+	_, strategy := newLDAPTestStrategy(t, ldapConfig)
+	connection := &ldapConnectionMock{searchFunc: func(searchRequest *ldapclient.SearchRequest) (*ldapclient.SearchResult, error) {
+		if searchRequest.BaseDN == otherDomainGroupDN {
+			return &ldapclient.SearchResult{}, ldapclient.NewError(ldapclient.LDAPResultReferral, stderrors.New("referral"))
+		}
+		return &ldapclient.SearchResult{Entries: []*ldapclient.Entry{knownGroup}}, nil
+	}}
+
+	// Act
+	groups, err := strategy.ldapGroupsFromUserMemberOf(ldapConfig, connection, user)
+
+	// Assert
+	require.NoError(t, err)
+	require.Len(t, groups, 1)
+	assert.Equal(t, knownGroupDN, groups[0].DN)
+}
+
+func TestLDAPGroupsFromUserMemberOf_DirectoryBusy_ShouldReturnError(t *testing.T) {
+	// Arrange
+	ldapConfig := newLDAPTestConfiguration()
+	ldapConfig.GroupSearch.GroupsFromUserMemberOf = true
+	user := newLDAPTestUser()
+	user.Attributes = append(user.Attributes, &ldapclient.EntryAttribute{
+		Name:   "memberOf",
+		Values: []string{"CN=Administrators,OU=Groups,DC=example,DC=com"},
+	})
+	_, strategy := newLDAPTestStrategy(t, ldapConfig)
+	connection := &ldapConnectionMock{searchFunc: func(searchRequest *ldapclient.SearchRequest) (*ldapclient.SearchResult, error) {
+		return &ldapclient.SearchResult{}, ldapclient.NewError(ldapclient.LDAPResultBusy, stderrors.New("busy"))
+	}}
+
+	// Act
+	groups, err := strategy.ldapGroupsFromUserMemberOf(ldapConfig, connection, user)
+
+	// Assert
+	assert.True(t, ldapclient.IsErrorWithCode(pkgerrors.Cause(err), ldapclient.LDAPResultBusy))
+	assert.Empty(t, groups)
+}
+
+func TestLDAPUserEntry_MissingSearchBase_ShouldFindUserInRemainingBase(t *testing.T) {
+	// Arrange
+	ldapConfig := newLDAPTestConfiguration()
+	ldapConfig.UserSearch.BaseDN = ""
+	ldapConfig.UserSearch.BaseDNs = []ldapSearchBase{
+		{DistinguishedName: "OU=Removed,DC=example,DC=com"},
+		{DistinguishedName: "OU=Users,DC=example,DC=com"},
+	}
+	user := newLDAPTestUser()
+	connection := &ldapConnectionMock{searchFunc: func(searchRequest *ldapclient.SearchRequest) (*ldapclient.SearchResult, error) {
+		if searchRequest.BaseDN == "OU=Removed,DC=example,DC=com" {
+			return &ldapclient.SearchResult{}, ldapclient.NewError(ldapclient.LDAPResultNoSuchObject, stderrors.New("no such object"))
+		}
+		return &ldapclient.SearchResult{Entries: []*ldapclient.Entry{&user}}, nil
+	}}
+	_, strategy := newLDAPTestStrategy(t, ldapConfig)
+
+	// Act
+	found, foundUser, err := strategy.ldapUserEntry(ldapConfig, connection, "alice")
+
+	// Assert
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, user.DN, foundUser.DN)
+}
+
+func TestLDAPUserEntry_OverlappingSearchBasesReturnSameUser_ShouldReturnUser(t *testing.T) {
+	// Arrange
+	ldapConfig := newLDAPTestConfiguration()
+	ldapConfig.UserSearch.BaseDN = ""
+	ldapConfig.UserSearch.BaseDNs = []ldapSearchBase{
+		{DistinguishedName: "OU=Contractors,OU=Users,DC=example,DC=com"},
+		{DistinguishedName: "DC=example,DC=com"},
+	}
+	user := newLDAPTestUser()
+	sameUserDifferentCase := newLDAPTestUser()
+	sameUserDifferentCase.DN = strings.ToLower(user.DN)
+	searchCount := 0
+	connection := &ldapConnectionMock{searchFunc: func(searchRequest *ldapclient.SearchRequest) (*ldapclient.SearchResult, error) {
+		searchCount++
+		if searchCount == 1 {
+			return &ldapclient.SearchResult{Entries: []*ldapclient.Entry{&user}}, nil
+		}
+		return &ldapclient.SearchResult{Entries: []*ldapclient.Entry{&sameUserDifferentCase}}, nil
+	}}
+	_, strategy := newLDAPTestStrategy(t, ldapConfig)
+
+	// Act
+	found, foundUser, err := strategy.ldapUserEntry(ldapConfig, connection, "alice")
+
+	// Assert
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, user.DN, foundUser.DN)
+	assert.Equal(t, 2, searchCount)
+}
+
+func TestLDAPGroupsUserMatchers_MissingSearchBase_ShouldReturnGroupsFromRemainingBase(t *testing.T) {
+	// Arrange
+	ldapConfig := newLDAPTestConfiguration()
+	ldapConfig.GroupSearch.BaseDN = ""
+	ldapConfig.GroupSearch.BaseDNs = []ldapSearchBase{
+		{DistinguishedName: "OU=Removed,DC=example,DC=com"},
+		{DistinguishedName: "OU=Groups,DC=example,DC=com"},
+	}
+	group := &ldapclient.Entry{DN: "CN=Administrators,OU=Groups,DC=example,DC=com"}
+	connection := &ldapConnectionMock{searchFunc: func(searchRequest *ldapclient.SearchRequest) (*ldapclient.SearchResult, error) {
+		if searchRequest.BaseDN == "OU=Removed,DC=example,DC=com" {
+			return &ldapclient.SearchResult{}, ldapclient.NewError(ldapclient.LDAPResultNoSuchObject, stderrors.New("no such object"))
+		}
+		return &ldapclient.SearchResult{Entries: []*ldapclient.Entry{group}}, nil
+	}}
+	_, strategy := newLDAPTestStrategy(t, ldapConfig)
+
+	// Act
+	groups, err := strategy.ldapGroupsUserMatchers(ldapConfig, connection, newLDAPTestUser())
+
+	// Assert
+	require.NoError(t, err)
+	require.Len(t, groups, 1)
+	assert.Equal(t, group.DN, groups[0].DN)
+}
+
+func TestLDAPLogin_EmptyPassword_ShouldRejectWithoutContactingDirectory(t *testing.T) {
+	// Arrange
+	ldapConfig := newLDAPTestConfiguration()
+	// No connections are passed, so any dial fails the test.
+	ctx, strategy := newLDAPTestStrategy(t, ldapConfig)
+
+	// Act
+	_, groups, err := strategy.ldapLogin(ctx, "alice", "")
+
+	// Assert
+	assert.ErrorIs(t, err, errLDAPEmptyPassword)
+	assert.Empty(t, groups)
+}
+
+func TestLDAPLoginError_EmptyPassword_ShouldReturnInvalidCredentialsError(t *testing.T) {
+	// Arrange
+	ldapFailure := errLDAPEmptyPassword
+
+	// Act
+	err := ldapLoginError(ldapFailure)
+
+	// Assert
+	expected := pkgerrors.Cause(schema.NewInvalidCredentialsError()).(*schema.ValidationError)
+	actual := pkgerrors.Cause(err).(*schema.ValidationError)
+	assert.Equal(t, expected.Messages[0].Text, actual.Messages[0].Text)
+}
+
+func TestLDAPLogin_ServiceAccountBindFails_ShouldReturnOperationalError(t *testing.T) {
+	// Arrange
+	ldapConfig := newLDAPTestConfiguration()
+	ctx, strategy := newLDAPTestStrategy(t, ldapConfig, &ldapConnectionMock{
+		bindFunc: func(username string, password string) error {
+			return ldapclient.NewError(ldapclient.LDAPResultInvalidCredentials, stderrors.New("invalid service account password"))
+		},
+	})
+
+	// Act
+	_, groups, err := strategy.ldapLogin(ctx, "alice", "correct-password")
+
+	// Assert
+	assert.True(t, isLDAPOperationalError(err))
+	assert.Empty(t, groups)
+}
+
+func TestLDAPLogin_UserBindFailsWithOtherError_ShouldReturnOperationalError(t *testing.T) {
+	// Arrange
+	ldapConfig := newLDAPTestConfiguration()
+	user := newLDAPTestUser()
+	ctx, strategy := newLDAPTestStrategy(t, ldapConfig,
+		&ldapConnectionMock{searchFunc: func(searchRequest *ldapclient.SearchRequest) (*ldapclient.SearchResult, error) {
+			return &ldapclient.SearchResult{Entries: []*ldapclient.Entry{&user}}, nil
+		}},
+		&ldapConnectionMock{bindFunc: func(username string, password string) error {
+			return ldapclient.NewError(ldapclient.LDAPResultUnavailable, stderrors.New("unavailable"))
+		}},
+	)
+
+	// Act
+	_, groups, err := strategy.ldapLogin(ctx, "alice", "correct-password")
+
+	// Assert
+	assert.True(t, isLDAPOperationalError(err))
+	assert.Empty(t, groups)
+}
+
+func TestConfigurationValidate_NoUserMatchersWithoutMemberOf_ShouldReturnError(t *testing.T) {
+	// Arrange
+	ldapConfig := newLDAPTestConfiguration()
+	ldapConfig.GroupSearch.UserMatchers = nil
+
+	// Act
+	err := ldapConfig.validate()
+
+	// Assert
+	assert.ErrorContains(t, err, "group_search.user_matchers")
+}
+
+func TestConfigurationValidate_NoUserMatchersWithMemberOf_ShouldSucceed(t *testing.T) {
+	// Arrange
+	ldapConfig := newLDAPTestConfiguration()
+	ldapConfig.GroupSearch.UserMatchers = nil
+	ldapConfig.GroupSearch.GroupsFromUserMemberOf = true
+
+	// Act
+	err := ldapConfig.validate()
+
+	// Assert
+	assert.NoError(t, err)
+}
+
+func TestConfigurationValidate_InvalidUserSearchFilter_ShouldReturnError(t *testing.T) {
+	// Arrange
+	ldapConfig := newLDAPTestConfiguration()
+	ldapConfig.UserSearch.Filter = "(objectClass=user"
+
+	// Act
+	err := ldapConfig.validate()
+
+	// Assert
+	assert.ErrorContains(t, err, "user_search.filter")
+}
+
+func TestConfigurationValidate_InvalidGroupSearchFilter_ShouldReturnError(t *testing.T) {
+	// Arrange
+	ldapConfig := newLDAPTestConfiguration()
+	ldapConfig.GroupSearch.Filter = "objectClass=group)"
+
+	// Act
+	err := ldapConfig.validate()
+
+	// Assert
+	assert.ErrorContains(t, err, "group_search.filter")
 }

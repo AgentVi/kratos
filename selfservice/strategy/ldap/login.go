@@ -47,6 +47,7 @@ func ldapLoginError(err error) error {
 
 	if errors.Is(err, errLDAPUserNotFound) ||
 		errors.Is(err, errLDAPMultipleUsersFound) ||
+		errors.Is(err, errLDAPEmptyPassword) ||
 		ldapclient.IsErrorWithCode(err, ldapclient.LDAPResultInvalidCredentials) {
 		return errors.WithStack(schema.NewInvalidCredentialsError())
 	}

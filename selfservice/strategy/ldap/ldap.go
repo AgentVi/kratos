@@ -27,6 +27,7 @@ var (
 
 	errLDAPUserNotFound       = errors.New("LDAP user not found")
 	errLDAPMultipleUsersFound = errors.New("multiple LDAP users found")
+	errLDAPEmptyPassword      = errors.New("LDAP password is empty")
 )
 
 var dialer = net.Dialer{
@@ -66,6 +67,17 @@ func newLDAPOperationalError(cause error) error {
 func isLDAPOperationalError(err error) bool {
 	var operationalError *ldapOperationalError
 	return errors.As(err, &operationalError)
+}
+
+// isLDAPResultCode reports whether err, or an error it wraps, is an LDAP
+// result carrying one of the given codes. go-ldap's IsErrorAnyOf only checks
+// the outermost error, so it misses a result code that has been wrapped.
+func isLDAPResultCode(err error, codes ...uint16) bool {
+	var ldapError *ldapclient.Error
+	if !errors.As(err, &ldapError) {
+		return false
+	}
+	return ldapclient.IsErrorAnyOf(ldapError, codes...)
 }
 
 func ldapUserSearchAttributes(configuration *Configuration) []string {
@@ -209,6 +221,13 @@ func (s *Strategy) ldapLogin(ctx context.Context, username string, password stri
 		return noEntry, noEntries, err
 	}
 
+	// go-ldap refuses an empty password before sending the bind, with an error
+	// that is not invalid credentials. Rejecting it here, before the directory
+	// is contacted, keeps the response the same whether or not the user exists.
+	if password == "" {
+		return noEntry, noEntries, errLDAPEmptyPassword
+	}
+
 	serviceConnection, err := s.openLDAPConnection(configuration)
 	if err != nil {
 		return noEntry, noEntries, newLDAPOperationalError(err)
@@ -270,11 +289,20 @@ func (s *Strategy) ldapUserEntry(configuration *Configuration, connection ldapCo
 	var foundUser *ldapclient.Entry
 	for _, searchBase := range searchBases {
 		entries, err := ldapSearch(connection, newLDAPSearchRequest(searchBase, filter, ldapUserSearchAttributes(configuration)))
+		if isLDAPResultCode(err, ldapclient.LDAPResultNoSuchObject) {
+			s.logMissingLDAPSearchBase(searchBase, err)
+			continue
+		}
 		if err != nil {
 			return false, noEntry, errors.Wrapf(err, "could not search for LDAP user %q", username)
 		}
 
 		for _, entry := range entries {
+			// Overlapping bases, such as a branch and its parent, return the
+			// same entry more than once. Only a different DN is a second user.
+			if foundUser != nil && strings.EqualFold(foundUser.DN, entry.DN) {
+				continue
+			}
 			if foundUser != nil {
 				return false, noEntry, errors.Wrapf(errLDAPMultipleUsersFound, "username %q", username)
 			}
@@ -311,6 +339,14 @@ func (s *Strategy) ldapGroupsFromUserMemberOf(configuration *Configuration, conn
 			searchScope:       ldapclient.ScopeBaseObject,
 		}
 		entries, err := ldapSearch(connection, newLDAPSearchRequest(searchBase, filter, ldapGroupSearchAttributes(configuration)))
+		// A memberOf value can name a group that was deleted, that the service
+		// account cannot read, or that lives in another Active Directory domain.
+		// The directory answers noSuchObject or a referral, and the group is
+		// skipped rather than failing the login.
+		if isLDAPResultCode(err, ldapclient.LDAPResultNoSuchObject, ldapclient.LDAPResultReferral) {
+			s.d.Logger().WithError(err).WithField("groupDN", groupDN).Warn("Skipping an LDAP memberOf group that the directory could not resolve")
+			continue
+		}
 		if err != nil {
 			return noEntries, errors.Wrapf(err, "could not resolve LDAP memberOf group %q", groupDN)
 		}
@@ -339,6 +375,10 @@ func (s *Strategy) ldapGroupsUserMatchers(configuration *Configuration, connecti
 	seenGroupDNs := make(map[string]struct{})
 	for _, searchBase := range searchBases {
 		entries, err := ldapSearch(connection, newLDAPSearchRequest(searchBase, filter, ldapGroupSearchAttributes(configuration)))
+		if isLDAPResultCode(err, ldapclient.LDAPResultNoSuchObject) {
+			s.logMissingLDAPSearchBase(searchBase, err)
+			continue
+		}
 		if err != nil {
 			return noEntries, errors.Wrapf(err, "could not search LDAP groups using matchers %#v", configuration.GroupSearch.UserMatchers)
 		}
@@ -346,6 +386,13 @@ func (s *Strategy) ldapGroupsUserMatchers(configuration *Configuration, connecti
 	}
 
 	return groups, nil
+}
+
+// logMissingLDAPSearchBase records a configured search base that the directory
+// reports as not existing. The search skips that base and goes on with the
+// others, so a renamed or removed branch does not lock out users in the rest.
+func (s *Strategy) logMissingLDAPSearchBase(searchBase resolvedLDAPSearchBase, err error) {
+	s.d.Logger().WithError(err).WithField("baseDN", searchBase.distinguishedName).Warn("Skipping an LDAP search base that does not exist")
 }
 
 func uniqueStringsFold(values []string) []string {

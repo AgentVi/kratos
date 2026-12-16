@@ -118,7 +118,9 @@ func (s *Strategy) Config(ctx context.Context) (*Configuration, error) {
 		return nil, errors.WithStack(herodot.ErrInternalServerError.WithReasonf("Invalid LDAP configuration: %s", err))
 	}
 
-	if configuration.TLS.InsecureSkipVerify {
+	// The setting only matters when the connection is TLS protected, so a
+	// plaintext connection gets no warning about it.
+	if configuration.TLS.InsecureSkipVerify && configuration.resolvedTLSConfig != nil {
 		// Config runs on every login, so this is logged once per process.
 		s.insecureTLSWarning.Do(func() {
 			s.d.Logger().Warn("LDAP TLS certificate verification is disabled because selfservice.methods.ldap.config.tls.insecure_skip_verify is set. Do not use this outside of development.")
@@ -158,9 +160,11 @@ func (configuration *Configuration) validate() error {
 	return nil
 }
 
-// resolveTLS derives the effective TLS mode and configuration. The certificates
-// are loaded here rather than at dial time so that unreadable files or malformed
-// PEM content surface as a configuration error instead of a runtime failure.
+// resolveTLS derives the effective TLS mode and configuration. Strategy.Config
+// calls it on every login, so the certificate files are read again each time
+// and a replaced file takes effect without a restart. An unreadable file or
+// malformed PEM content fails the login as an "Invalid LDAP configuration"
+// error rather than as a TLS handshake failure.
 func (configuration *Configuration) resolveTLS() error {
 	mode, err := resolveLDAPTLSMode(configuration.TLS.Mode, configuration.URL)
 	if err != nil {
