@@ -52,6 +52,10 @@ delivery per hook. A login only puts its event in the queue and never waits
 for a delivery. The workers start with the first login event that has a hook
 to go to, so Kratos without notification hooks starts none.
 
+Events can arrive in another order than the logins happened, because several
+workers deliver at once and a retry holds one event back while later ones go
+through. Sort by `occurred_at` when the order matters.
+
 A delivery is retried after most network errors, a 429 response or a 5xx
 response other than 501, with the same `event_id` and an `Idempotency-Key`
 header that holds it. A TLS certificate from an unknown authority, too many
@@ -82,6 +86,10 @@ An alert on this message covers a dropped event, a delivery that gave up and
 a delivery that panicked. The `error` field tells them apart: `the login event
 queue is full` for a dropped event, and an error that starts with `the login
 event delivery panicked` for a panic.
+
+A Jsonnet `body` can also cancel the request on purpose, as it can for a
+`web_hook` login hook. Kratos then sends nothing for that event and logs no
+warning.
 
 The HTTP client is the one the web hooks use, so
 `clients.http.disallow_private_ip_ranges` applies.
@@ -144,7 +152,7 @@ Only these failures produce an event:
 | `login` | `denied` | `invalid_credentials` | `ambiguous_user` | LDAP: several directory entries match the username, also across search bases. |
 | `login` | `denied` | `invalid_credentials` | `wrong_password` | Password or LDAP: the password is wrong. A password longer than the 72 bytes bcrypt can check counts as wrong. |
 | `login` | `denied` | `identity_disabled` | | The identity is not active. |
-| `login` | `failure` | `ldap_unavailable` | | LDAP: dial, LDAPS or StartTLS handshake, service bind, user or group search failed. |
+| `login` | `failure` | `ldap_unavailable` | | LDAP: dial, LDAPS or StartTLS handshake, service bind, user or group search failed, or the bind as the user failed for a reason other than a wrong password. |
 | `login` | `denied` | `authorization_denied` | | An `after` login hook rejected the login, for example an `after` web hook with `response.parse`. |
 | `verified` (`detail: mfa`) | `denied` | `invalid_credentials` | `invalid_code` | TOTP code or lookup code is wrong. |
 | `verified` (`detail: mfa`) | `denied` | `invalid_credentials` | `code_already_used` | The lookup code was used before. |
@@ -156,16 +164,19 @@ cases, `reason_detail` is only in the event.
 Expired flows, CSRF failures, invalid payloads, "already logged in",
 configuration problems and internal errors produce no event. A stored
 password hash that Kratos cannot read, such as one of an unknown algorithm,
-is an internal error.
+produces no event either. Kratos treats it as invalid credentials, so the user
+sees the same message as for a wrong password.
 
 `identity_id` of a failure:
 
 - Password, wrong password: the identity that has the identifier.
-- LDAP, wrong password: the identity whose LDAP credentials have the user's
-  username as the directory stores it, as for a successful login. The user
-  may have typed it in another case.
-- LDAP, other failures: the identity whose LDAP credentials have the
-  identifier the user typed, also when the directory is unavailable.
+- LDAP, wrong password or failed group search: the identity whose LDAP
+  credentials have the user's username as the directory stores it, as for a
+  successful login. The user may have typed it in another case.
+- LDAP, every other failure: the identity whose LDAP credentials have the
+  identifier the user typed. This covers every other `ldap_unavailable`
+  failure, including a bind as the user that fails for a reason other than a
+  wrong password.
 - LDAP: `null` if there is no such identity, for example before the first
   successful login.
 - Disabled identity, hook rejection and MFA: the identity that logged in.
