@@ -233,8 +233,11 @@ them (dial timeout 9s, request/read timeout 8s via `SetTimeout`):
   `schema_id` names, or `ldap` when it is not set (`newUserSchemaID`) — actual
   persistence is expected to happen through an `after` login webhook (see the
   flow diagram comment in `login.go`); this is a deliberate, still-evolving
-<<<<<<< HEAD
-  integration point, not a bug. The web hook answers with the ID of the
+  integration point, not a bug. The webhook receiver creates the identity
+  through the admin API, which gives an identity with that schema an LDAP
+  credential from its `traits.loginId`, requires that trait, and ignores any
+  credentials in the request (`identity.LDAPUserSchemaID`). So use a schema
+  that only LDAP users have. The web hook answers with the ID of the
   identity it created. `PostLoginHook` (`selfservice/flow/login/hook.go`)
   notices that a hook changed the identity's ID and continues with the saved
   identity from the database, so the session, the AAL check, the response
@@ -242,16 +245,6 @@ them (dial timeout 9s, request/read timeout 8s via `SetTimeout`):
   in-memory one, which has no NID. If the hook answers with an ID that
   doesn't exist, the login fails with an internal error, and if the identity
   is disabled, with "This account was disabled.",
-- if `update_user_identity.enabled` is true and the stored identity is older
-  than `refresh_time`, or if update-on-login is disabled entirely, re-derives
-  the identity's `traits` from the current directory data
-  (`extractIdentityTraits`, see below) and persists the update.
-=======
-  integration point, not a bug. The webhook receiver creates the identity
-  through the admin API, which gives an identity with that schema an LDAP
-  credential from its `traits.loginId`, requires that trait, and ignores any
-  credentials in the request (`identity.LDAPUserSchemaID`). So use a schema
-  that only LDAP users have,
 - re-derives the identity's `traits` from the current directory data
   (`extractIdentityTraits`, see below) in these cases:
   - `update_user_identity.enabled` is true and the stored identity is older
@@ -266,7 +259,6 @@ them (dial timeout 9s, request/read timeout 8s via `SetTimeout`):
 
   When `update_user_identity.enabled` is true and the stored identity is
   younger than `refresh_time`, the stored traits are used unchanged.
->>>>>>> origin/feature/handle-users-and-groups-in-different-branches
 
 ## Group resolution: two modes
 
@@ -412,18 +404,15 @@ rejections, config decoding of `base_dns`, the
 `Config → validate → resolveLDAPSearchBases` chain, and the
 TLS wiring (dial options per mode, StartTLS ordering relative to bind, and the
 fail-closed behaviour on a failed upgrade).
-<<<<<<< HEAD
+`login_test.go` covers the identity lookup in `login.go` against a fake
+identity pool: a database error is returned, and only "no rows" means that no
+identity is stored yet.
 `first_login_test.go` is an external test package (`ldap_test`), so it can
 use `internal/testhelpers` and a full registry. It logs in through the public
 API (API, browser and SPA flows) against `FakeDirectory` from `export_test.go`,
 with an `after` web hook that creates the identity on the first login, and
 with `session.whoami.required_aal: highest_available`.
 
-=======
-`login_test.go` covers the identity lookup in `login.go` against a fake
-identity pool: a database error is returned, and only "no rows" means that no
-identity is stored yet.
->>>>>>> origin/feature/handle-users-and-groups-in-different-branches
 `embedx/embedx_test.go` additionally verifies that the JSON schema itself
 rejects `base_dn` and `base_dns` being configured together for both
 `user_search` and `group_search`.

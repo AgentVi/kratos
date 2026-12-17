@@ -4,7 +4,7 @@
 package ldap
 
 import (
-<<<<<<< HEAD
+	"context"
 	"crypto/tls"
 	"strings"
 	"sync"
@@ -12,7 +12,14 @@ import (
 
 	ldapclient "github.com/go-ldap/ldap/v3"
 	"github.com/pkg/errors"
+
+	"github.com/ory/kratos/identity"
 )
+
+// SaveIdentityTraits lets tests in package ldap_test call saveIdentityTraits.
+func SaveIdentityTraits(ctx context.Context, s *Strategy, i *identity.Identity, traits identity.Traits) error {
+	return s.saveIdentityTraits(ctx, i, traits)
+}
 
 // FakeDirectoryUser is a user of a FakeDirectory.
 type FakeDirectoryUser struct {
@@ -102,14 +109,3 @@ func (c *fakeDirectoryConnection) SearchWithPaging(r *ldapclient.SearchRequest, 
 func (c *fakeDirectoryConnection) SetTimeout(time.Duration) {}
 
 func (c *fakeDirectoryConnection) StartTLS(*tls.Config) error { return nil }
-=======
-	"context"
-
-	"github.com/ory/kratos/identity"
-)
-
-// SaveIdentityTraits lets tests in package ldap_test call saveIdentityTraits.
-func SaveIdentityTraits(ctx context.Context, s *Strategy, i *identity.Identity, traits identity.Traits) error {
-	return s.saveIdentityTraits(ctx, i, traits)
-}
->>>>>>> origin/feature/handle-users-and-groups-in-different-branches
