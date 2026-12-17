@@ -4,19 +4,21 @@
 package ldap
 
 import (
-<<<<<<< HEAD
-=======
 	"bytes"
->>>>>>> origin/feature/add-ldap-strategy
 	"context"
 	stderrors "errors"
 	"testing"
 
-<<<<<<< HEAD
-	"github.com/ory/kratos/identity"
+	"github.com/ory/jsonschema/v3"
 	"github.com/ory/x/sqlcon"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ory/kratos/identity"
+	"github.com/ory/kratos/selfservice/flow"
+	"github.com/ory/kratos/selfservice/flow/login"
+	"github.com/ory/kratos/ui/container"
+	"github.com/ory/kratos/ui/node"
 )
 
 // identityPoolMock embeds identity.PrivilegedPool so that it satisfies the
@@ -97,16 +99,7 @@ func TestFindLDAPIdentity_StoredIdentity_ShouldReturnStoredIdentityForLDAPCreden
 	assert.Same(t, storedIdentity, foundIdentity)
 	assert.Equal(t, identity.CredentialsTypeLDAP, requestedType)
 	assert.Equal(t, "alice", requestedMatch)
-=======
-	"github.com/ory/jsonschema/v3"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-
-	"github.com/ory/kratos/selfservice/flow"
-	"github.com/ory/kratos/selfservice/flow/login"
-	"github.com/ory/kratos/ui/container"
-	"github.com/ory/kratos/ui/node"
-)
+}
 
 const loginSchemaID = "https://schemas.ory.sh/kratos/selfservice/strategy/ldap/login.schema.json"
 
@@ -163,5 +156,4 @@ func TestNewUserSchemaID_WithConfiguredSchemaID_ShouldReturnIt(t *testing.T) {
 
 func TestNewUserSchemaID_WithoutConfiguredSchemaID_ShouldReturnLDAP(t *testing.T) {
 	assert.Equal(t, "ldap", newUserSchemaID(&Configuration{}))
->>>>>>> origin/feature/add-ldap-strategy
 }

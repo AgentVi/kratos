@@ -5,11 +5,7 @@ package ldap
 
 import (
 	"context"
-<<<<<<< HEAD
-	"net/http"
 	"sync"
-=======
->>>>>>> origin/feature/add-ldap-strategy
 
 	"github.com/go-playground/validator/v10"
 	"github.com/ory/kratos/continuity"

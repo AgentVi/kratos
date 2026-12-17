@@ -158,7 +158,6 @@ func (s *Strategy) Login(w http.ResponseWriter, r *http.Request, f *login.Flow, 
 	return i, nil
 }
 
-<<<<<<< HEAD
 // findLDAPIdentity returns the stored identity whose LDAP credentials
 // identifier is userID, or nil when no identity is stored for it yet. Every
 // other lookup failure, such as a database error, is returned as an error.
@@ -171,7 +170,8 @@ func (s *Strategy) findLDAPIdentity(ctx context.Context, userID string) (*identi
 		return nil, err
 	}
 	return storedIdentity, nil
-=======
+}
+
 // saveIdentityTraits stores traits on the stored identity i, and then reloads i
 // from the store without its credentials. So i carries the new traits and the
 // addresses the schema derives from them. It keeps every stored credential, even
@@ -197,7 +197,6 @@ func (s *Strategy) saveIdentityTraits(ctx context.Context, i *identity.Identity,
 // It is the configured schema_id, or "ldap" when schema_id is not set.
 func newUserSchemaID(conf *Configuration) string {
 	return identity.LDAPUserSchemaID(conf.SchemaId)
->>>>>>> origin/feature/add-ldap-strategy
 }
 
 func (s *Strategy) PopulateLoginMethod(r *http.Request, requestedAAL identity.AuthenticatorAssuranceLevel, sr *login.Flow) error {
