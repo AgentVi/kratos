@@ -362,9 +362,11 @@ generic across arbitrary identity schemas.
   `account_rejected` for a result code other than invalid credentials.
   Operational errors map to `result: failure, reason: ldap_unavailable`.
   Errors it does not know, such as a broken configuration, produce no event.
-  The strategy records the submitted `ldap_identifier` and looks up the
-  identity with `FindByCredentialsIdentifier(ldap, identifier)`. See
-  [README_LOGIN_EVENTS.md](README_LOGIN_EVENTS.md).
+  The strategy records the submitted `ldap_identifier`. `knownIdentityID`
+  looks up the identity by the directory's username attribute when the
+  directory found the user, on a rejected bind as the user or a failed group
+  search, as a successful login does, and otherwise by the identifier the user
+  typed. See [README_LOGIN_EVENTS.md](README_LOGIN_EVENTS.md).
 
 ## Connections, paging, and timeouts
 
