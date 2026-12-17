@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"net/url"
 	"os"
+	"strings"
 
 	"github.com/ory/x/tlsx"
 	"github.com/pkg/errors"
@@ -62,6 +63,31 @@ type ldapTLSConfiguration struct {
 	// configured together.
 	ClientCert ldapPEMSource `json:"client_cert"`
 	ClientKey  ldapPEMSource `json:"client_key"`
+}
+
+// tlsOnlySettings returns the names of the configured settings that only a TLS
+// protected connection uses. Mode is not one of them.
+func (configuration ldapTLSConfiguration) tlsOnlySettings() []string {
+	settings := make([]string, 0)
+	if configuration.ServerName != "" {
+		settings = append(settings, "server_name")
+	}
+	if configuration.InsecureSkipVerify {
+		settings = append(settings, "insecure_skip_verify")
+	}
+	if configuration.MinVersion != "" {
+		settings = append(settings, "min_version")
+	}
+	if !configuration.CACert.isZero() {
+		settings = append(settings, "ca_cert")
+	}
+	if !configuration.ClientCert.isZero() {
+		settings = append(settings, "client_cert")
+	}
+	if !configuration.ClientKey.isZero() {
+		settings = append(settings, "client_key")
+	}
+	return settings
 }
 
 func (source ldapPEMSource) isZero() bool {
@@ -182,8 +208,16 @@ func resolveLDAPTLSMinVersion(configuredVersion string) (uint16, error) {
 
 // buildLDAPTLSConfig returns the TLS configuration used for both the implicit
 // TLS dial and the StartTLS upgrade, or nil when the mode is plaintext.
+//
+// A plaintext mode together with a TLS-only setting, such as ca_cert, is an
+// error. Such a setting suggests the operator expects an encrypted connection,
+// and ignoring it would send every password in cleartext.
 func buildLDAPTLSConfig(configuration *Configuration, mode string) (*tls.Config, error) {
 	if mode == ldapTLSModePlaintext {
+		if settings := configuration.TLS.tlsOnlySettings(); len(settings) > 0 {
+			return nil, errors.Errorf("%s cannot be used on a plaintext connection: set mode to %q or %q, or remove them",
+				strings.Join(settings, ", "), ldapTLSModeLDAPS, ldapTLSModeStartTLS)
+		}
 		return nil, nil
 	}
 

@@ -4,10 +4,10 @@
 package ldap
 
 import (
+	"context"
 	"net/http"
 	"time"
 
-	ldapclient "github.com/go-ldap/ldap/v3"
 	"github.com/gofrs/uuid"
 	"github.com/ory/herodot"
 	"github.com/ory/kratos/identity"
@@ -48,11 +48,21 @@ func ldapLoginError(err error) error {
 	if errors.Is(err, errLDAPUserNotFound) ||
 		errors.Is(err, errLDAPMultipleUsersFound) ||
 		errors.Is(err, errLDAPEmptyPassword) ||
-		ldapclient.IsErrorWithCode(err, ldapclient.LDAPResultInvalidCredentials) {
+		errors.Is(err, errLDAPUserBindRejected) {
 		return errors.WithStack(schema.NewInvalidCredentialsError())
 	}
 
 	return err
+}
+
+// isLDAPUserCausedFailure reports whether a failed LDAP login comes from what
+// the user typed, such as an unknown username or a wrong password, rather than
+// from a fault an operator must fix. Several users with one username is a
+// directory fault, so it does not count.
+func isLDAPUserCausedFailure(err error) bool {
+	return errors.Is(err, errLDAPUserNotFound) ||
+		errors.Is(err, errLDAPEmptyPassword) ||
+		errors.Is(err, errLDAPUserBindRejected)
 }
 
 func (s *Strategy) Login(w http.ResponseWriter, r *http.Request, f *login.Flow, _ *session.Session) (i *identity.Identity, err error) {
@@ -78,7 +88,11 @@ func (s *Strategy) Login(w http.ResponseWriter, r *http.Request, f *login.Flow, 
 
 	user, groups, err := s.ldapLogin(r.Context(), p.Identifier, p.Password)
 	if err != nil {
-		s.d.Logger().WithError(err).Error()
+		if isLDAPUserCausedFailure(err) {
+			s.d.Logger().WithError(err).Info("LDAP login rejected")
+		} else {
+			s.d.Logger().WithError(err).Error("LDAP login failed")
+		}
 		return nil, s.handleLoginError(w, r, f, &p, ldapLoginError(err))
 	}
 
@@ -90,12 +104,12 @@ func (s *Strategy) Login(w http.ResponseWriter, r *http.Request, f *login.Flow, 
 
 	userId := user.GetAttributeValue(conf.UserSearch.Username)
 
-	i, _, err = s.d.PrivilegedIdentityPool().FindByCredentialsIdentifier(r.Context(), s.ID(), userId)
-	if err != nil && !errors.Is(err, sqlcon.ErrNoRows) {
+	i, err = s.findLDAPIdentity(r.Context(), userId)
+	if err != nil {
 		return nil, err
 	}
 
-	if errors.Is(err, sqlcon.ErrNoRows) {
+	if i == nil {
 		// Create new identity in memory, to be able to add the identify if the authorization succeed after login webhook
 		// INFORMATION about the flow
 		// This require webhook and the receiver handle the creation of the identity and send it back as a response
@@ -144,6 +158,20 @@ func (s *Strategy) Login(w http.ResponseWriter, r *http.Request, f *login.Flow, 
 	}
 
 	return i, nil
+}
+
+// findLDAPIdentity returns the stored identity whose LDAP credentials
+// identifier is userID, or nil when no identity is stored for it yet. Every
+// other lookup failure, such as a database error, is returned as an error.
+func (s *Strategy) findLDAPIdentity(ctx context.Context, userID string) (*identity.Identity, error) {
+	storedIdentity, _, err := s.d.PrivilegedIdentityPool().FindByCredentialsIdentifier(ctx, s.ID(), userID)
+	if errors.Is(err, sqlcon.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return storedIdentity, nil
 }
 
 func (s *Strategy) PopulateLoginMethod(r *http.Request, requestedAAL identity.AuthenticatorAssuranceLevel, sr *login.Flow) error {

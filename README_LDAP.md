@@ -94,10 +94,14 @@ selfservice:
 
 `Strategy.Config` runs on every login, not at startup, so Kratos starts with
 an invalid LDAP configuration and every LDAP login then fails with
-`herodot.ErrInternalServerError` ("Invalid LDAP configuration"). Only the
-mutual-exclusivity rule for `base_dn`/`base_dns` is checked when the config is
-loaded, because `embedx/config.schema.json` also enforces it with a
-`not: {required: [...]}` constraint on both `user_search` and `group_search`.
+`herodot.ErrInternalServerError` ("Invalid LDAP configuration").
+`embedx/config.schema.json` catches some of these mistakes when the config is
+loaded. It rejects:
+
+- `base_dn` and `base_dns` set together, in `user_search` or `group_search`,
+  with a `not: {required: [...]}` constraint;
+- a `tls.mode`, `tls.min_version` or `scope` value outside the allowed values;
+- an empty `base_dn` in a `base_dns` entry.
 
 ### Single base vs. multiple search bases
 
@@ -130,6 +134,13 @@ an `ldap://` URL (go-ldap would otherwise fail with "already encrypted") and
 `ldaps` requires an `ldaps://` URL (which would otherwise connect in
 plaintext).
 
+**A plaintext connection takes no TLS-only setting.** When the mode resolves to
+`insecure_plaintext`, whether derived from an `ldap://` URL or set explicitly,
+`server_name`, `insecure_skip_verify`, `min_version`, `ca_cert`, `client_cert`
+and `client_key` are rejected as an invalid configuration. Such a setting
+suggests that the operator expects an encrypted connection. Ignoring it would
+send the service account password and every user password in cleartext.
+
 **StartTLS fails closed.** `openLDAPConnection` issues the StartTLS extended
 operation immediately after dialling and before any bind. If the upgrade fails
 for any reason — the server does not advertise the extension, the certificate
@@ -158,16 +169,16 @@ Other details: `min_version` defaults to TLS 1.2 and only needs lowering for
 legacy directory servers; `ca_cert` falls back to the system trust store when
 unset; `client_cert`/`client_key` must be configured together and both use the
 same form, either `path` or `base64`; `insecure_skip_verify` logs a warning
-once per process when the connection uses TLS.
+once per process.
 
 ## Login flow (`ldap.go` + `login.go`)
 
 `Strategy.Login` is invoked by the login flow handler once the user submits
 the LDAP method form (`ldap_identifier` + `ldap_password`, validated against
 `.schema/login.schema.json`). It calls `s.ldapLogin(ctx, identifier, password)`,
-which does the following, all using **one LDAP connection** dialed once with
-`openLDAPConnection` (dial timeout 9s, request/read timeout 8s via
-`SetTimeout`):
+which does the following on **one service connection**, plus a second
+connection for the user bind in step 3. `openLDAPConnection` dials each of
+them (dial timeout 9s, request/read timeout 8s via `SetTimeout`):
 
 1. **Bind as the service account** using `bind_dn`/`bind_pw`. Failure here is
    an operational error (misconfiguration or directory outage), not a bad
@@ -191,8 +202,18 @@ which does the following, all using **one LDAP connection** dialed once with
    connection is used deliberately so the service connection (still bound as
    the service account) can go on to do the group search; reusing it would
    downgrade its bind to the end user's credentials or require re-binding.
-   An `LDAPResultInvalidCredentials` error is treated as a normal
-   authentication failure; any other bind error is an operational error.
+   The directory's answer to that bind decides the outcome:
+   - Invalid credentials, and any other result about the account, become
+     `errLDAPUserBindRejected`, a normal authentication failure. Some
+     directories answer a locked or inactivated account with
+     `unwillingToPerform` or `constraintViolation` rather than invalid
+     credentials. Treating every such answer alike keeps a wrong password from
+     showing which existing accounts are locked. The error keeps the real
+     result code for the log.
+   - A failure to open the connection is an operational error. So are go-ldap's
+     own client-side errors, codes 200 and up, such as a network error or a
+     timeout. The results `busy` and `unavailable` describe the server rather
+     than the account, so they are operational errors too.
 4. **Resolve group membership** (`ldapGroupEntries`) on the original service
    connection — see below.
 5. Return the user entry and its groups to `login.go`.
@@ -200,11 +221,11 @@ which does the following, all using **one LDAP connection** dialed once with
 `login.go` then:
 
 - maps directory/operational failures to `schema.NewLDAPStatusServiceUnavailable()`,
-  and user-not-found / multiple-users / bad-password to
+  and user-not-found / multiple-users / empty-password / rejected user bind to
   `schema.NewInvalidCredentialsError()` (`ldapLoginError`) — directory errors
-  are actionable for an operator, but the three "the login didn't match"
-  cases are intentionally indistinguishable from each other so no
-  information about which usernames exist leaks to a caller,
+  are actionable for an operator, but the "the login didn't match" cases are
+  intentionally indistinguishable from each other so no information about
+  which usernames exist, or which accounts are locked, leaks to a caller,
 - looks up an existing Kratos identity by the LDAP `username` attribute value
   via `FindByCredentialsIdentifier`,
 - if none exists, creates a new in-memory identity
@@ -212,10 +233,16 @@ which does the following, all using **one LDAP connection** dialed once with
   persistence is expected to happen through an `after` login webhook (see the
   flow diagram comment in `login.go`); this is a deliberate, still-evolving
   integration point, not a bug,
-- if `update_user_identity.enabled` is true and the stored identity is older
-  than `refresh_time`, or if update-on-login is disabled entirely, re-derives
-  the identity's `traits` from the current directory data
-  (`extractIdentityTraits`, see below) and persists the update.
+- re-derives the identity's `traits` from the current directory data
+  (`extractIdentityTraits`, see below) in these cases:
+  - `update_user_identity.enabled` is true and the stored identity is older
+    than `refresh_time`: the new traits are saved with `UpdateIdentity`;
+  - `update_user_identity.enabled` is false, or the identity is new: the new
+    traits are set only on the in-memory identity for this login, which the
+    `after` login webhook receives, and are not saved.
+
+  When `update_user_identity.enabled` is true and the stored identity is
+  younger than `refresh_time`, the stored traits are used unchanged.
 
 ## Group resolution: two modes
 
@@ -240,6 +267,12 @@ All matcher clauses plus `group_search.filter` are AND-ed together
 searched across every resolved `group_search` base. Results from all bases
 are merged and de-duplicated by DN (case-insensitively).
 
+A base for which the directory answers `noSuchObject` is skipped and logged as
+a warning. When every base is missing, the group search fails, and the login
+fails with an operational error. Otherwise a renamed group branch would log
+every user in without groups, and so without the permissions those groups
+grant.
+
 ### 2. `groups_from_user_memberof` (`ldapGroupsFromUserMemberOf`)
 
 Reads the user's `memberOf` attribute values (queried as part of the user
@@ -262,11 +295,14 @@ treated as an error.
 Only **direct** `memberOf` values are expanded — Active Directory's nested
 group membership and a user's primary group (via `primaryGroupID`) are
 intentionally not resolved. This is deliberate, deferred follow-up work (see
-the field comment on `GroupSearch.GroupsFromUserMemberOf`).
+the comment on `groups_from_user_memberof` in
+`contrib/quickstart/kratos/ldap/kratos.yml`).
 
-Regardless of mode, only the DN and `group_search.name_attr` value are
-fetched per group (`ldapGroupSearchAttributes`) — the full entry isn't
-needed downstream.
+In both modes, when `group_search.name_attr` is set, only the DN and that
+attribute are fetched per group (`ldapGroupSearchAttributes`), because the
+full entry isn't needed downstream. When `name_attr` is unset, the search
+sends no attribute list, so the directory returns every attribute of each
+group.
 
 ## Turning directory data into identity traits
 
@@ -291,17 +327,22 @@ generic across arbitrary identity schemas.
 - `ldapOperationalError` (`ldap.go`) wraps any error that reflects a
   directory/connection/search failure as opposed to a credentials problem.
   `isLDAPOperationalError` unwraps via `errors.As` to detect it anywhere in
-  an error chain. These map to a 503-style "service unavailable" response.
-- `errLDAPUserNotFound`, `errLDAPMultipleUsersFound` and `errLDAPEmptyPassword`
-  are sentinel errors (`errors.New`, matched with `errors.Is`) that all map to
-  the generic "invalid credentials" response, alongside an actual LDAP
-  invalid-password bind result — so an attacker cannot distinguish "wrong
-  password" from "no such user" from "directory has duplicate accounts for
+  an error chain. These map to `schema.NewLDAPStatusServiceUnavailable()`,
+  message 4000037: "Unable to connect to the domain server, please contact
+  your IT admin for assistance". The error is a `schema.ValidationError`,
+  which carries no HTTP status of its own. An API flow therefore answers with
+  HTTP 400, and a browser flow redirects back to the login form. Only the
+  message tells a directory failure from bad credentials.
+- `errLDAPUserNotFound`, `errLDAPMultipleUsersFound`, `errLDAPEmptyPassword`
+  and `errLDAPUserBindRejected` are sentinel errors (`errors.New`, matched
+  with `errors.Is`) that all map to the generic "invalid credentials"
+  response — so an attacker cannot distinguish "wrong password" from "no such
+  user" from "locked account" from "directory has duplicate accounts for
   this username". `ldapLogin` checks for an empty password before it contacts
   the directory. go-ldap rejects an empty password with its own error code
   (206), not with invalid credentials. Without the early check, that code
   would count as an operational error, and only a username that exists would
-  get the 503.
+  get the service-unavailable message.
 
 ## Connections, paging, and timeouts
 
@@ -309,10 +350,11 @@ generic across arbitrary identity schemas.
   `defaultLDAPDialer`) so tests can substitute a fake `ldapConnection`
   without a live directory.
 - `openLDAPConnection` dials with a 9s TCP dial timeout and then sets an 8s
-  read/write timeout (`ldapRequestTimeout`) on the connection. The resolved
-  `tls.Config` is passed as a dial option for `ldaps://`, and used for the
-  StartTLS upgrade in `starttls` mode; in plaintext mode no TLS dial option is
-  added at all.
+  read/write timeout (`ldapRequestTimeout`) on the connection. In both TLS
+  modes, the resolved `tls.Config` is passed as a dial option, which go-ldap
+  uses only for an `ldaps://` URL. In `starttls` mode the same configuration
+  takes effect through the StartTLS upgrade. In plaintext mode no TLS dial
+  option is added at all.
 - All searches go through `ldapSearch`, which always uses
   `SearchWithPaging` with a 500-entry page size (`ldapPageSize`) so large
   result sets (e.g. a group search over a big tree) don't require the
@@ -327,7 +369,8 @@ generic across arbitrary identity schemas.
 ## Testing
 
 `tls_test.go` covers `tls.go` directly: mode derivation and rejection of
-mode/scheme conflicts, CA and client-certificate loading from both `path` and
+mode/scheme conflicts and of TLS-only settings on a plaintext connection, CA
+and client-certificate loading from both `path` and
 `base64`, `ServerName` derivation and override, minimum-version resolution,
 and the `Config` → `resolveTLS` chain. Certificates are generated in-process;
 `internal/testhelpers.GenerateTLSCertificateFilesForTests` cannot be reused
@@ -345,11 +388,15 @@ rejections, config decoding of `base_dns`, the
 `Config → validate → resolveLDAPSearchBases` chain, and the
 TLS wiring (dial options per mode, StartTLS ordering relative to bind, and the
 fail-closed behaviour on a failed upgrade).
+`login_test.go` covers the identity lookup in `login.go` against a fake
+identity pool: a database error is returned, and only "no rows" means that no
+identity is stored yet.
 `embedx/embedx_test.go` additionally verifies that the JSON schema itself
 rejects `base_dn` and `base_dns` being configured together for both
 `user_search` and `group_search`.
 
-Run just this package's tests with:
+Run this package's tests, together with the config schema tests in `embedx`,
+with:
 
 ```sh
 go test ./selfservice/strategy/ldap/... ./embedx/...
@@ -439,13 +486,21 @@ features vs. vendor-specific (mostly Active Directory) conventions.
 
 For the primary (`user_matchers`) path, this is a vendor-neutral LDAPv3
 client that works against OpenLDAP, 389-ds, FreeIPA, or AD unmodified, using
-only core protocol features. The remaining gaps are at the edges: the optional
-`memberOf` mode assumes a non-core, directory-dependent attribute; two spots
-do case-sensitive attribute-name comparisons where the standard calls for
-case-insensitivity; and there is no way to search as an anonymous or
-unauthenticated client, since go-ldap's `Bind` rejects an empty password, so a
-service account is mandatory. None of these break compatibility with a
-properly configured standard directory. Of these, the case-sensitivity one is
+only core protocol features. The remaining gaps are at the edges:
+
+- the optional `memberOf` mode assumes a non-core, directory-dependent
+  attribute;
+- two spots do case-sensitive attribute-name comparisons where the standard
+  calls for case-insensitivity;
+- only simple bind is supported, so the service account needs a bind DN and
+  password;
+- aliases are never dereferenced, so alias entries in the directory are not
+  followed;
+- there is no anonymous or unauthenticated search, because go-ldap's `Bind`
+  rejects an empty password, so a service account is mandatory.
+
+None of these break compatibility with a properly configured standard
+directory. Of these, the case-sensitivity one is
 the most likely to affect a real deployment.
 
 ## Known limitations (deliberate, not bugs)

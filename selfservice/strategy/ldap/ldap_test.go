@@ -16,6 +16,7 @@ import (
 
 	ldapclient "github.com/go-ldap/ldap/v3"
 	"github.com/ory/kratos/driver/config"
+	"github.com/ory/kratos/identity"
 	"github.com/ory/kratos/schema"
 	"github.com/ory/x/configx"
 	"github.com/ory/x/logrusx"
@@ -36,10 +37,15 @@ type ldapTestDependencies struct {
 	dependencies
 	configuration *config.Config
 	logger        *logrusx.Logger
+	identityPool  identity.PrivilegedPool
 }
 
 func (m *ldapTestDependencies) Config() *config.Config {
 	return m.configuration
+}
+
+func (m *ldapTestDependencies) PrivilegedIdentityPool() identity.PrivilegedPool {
+	return m.identityPool
 }
 
 func (m *ldapTestDependencies) Logger() *logrusx.Logger {
@@ -333,8 +339,54 @@ func TestLDAPLogin_InvalidPassword_ShouldReturnInvalidCredentialsError(t *testin
 	_, groups, err := strategy.ldapLogin(ctx, "alice", "incorrect-password")
 
 	// Assert
-	assert.True(t, ldapclient.IsErrorWithCode(err, ldapclient.LDAPResultInvalidCredentials))
+	assert.ErrorIs(t, err, errLDAPUserBindRejected)
+	assert.True(t, isLDAPResultCode(err, ldapclient.LDAPResultInvalidCredentials))
 	assert.False(t, isLDAPOperationalError(err))
+	assert.Empty(t, groups)
+}
+
+func TestLDAPLogin_UserBindUnwillingToPerform_ShouldReturnUserBindRejectedError(t *testing.T) {
+	// Arrange
+	ldapConfig := newLDAPTestConfiguration()
+	user := newLDAPTestUser()
+	ctx, strategy := newLDAPTestStrategy(t, ldapConfig,
+		&ldapConnectionMock{searchFunc: func(searchRequest *ldapclient.SearchRequest) (*ldapclient.SearchResult, error) {
+			return &ldapclient.SearchResult{Entries: []*ldapclient.Entry{&user}}, nil
+		}},
+		&ldapConnectionMock{bindFunc: func(username string, password string) error {
+			return ldapclient.NewError(ldapclient.LDAPResultUnwillingToPerform, stderrors.New("account inactivated"))
+		}},
+	)
+
+	// Act
+	_, groups, err := strategy.ldapLogin(ctx, "alice", "incorrect-password")
+
+	// Assert
+	assert.ErrorIs(t, err, errLDAPUserBindRejected)
+	assert.True(t, isLDAPResultCode(err, ldapclient.LDAPResultUnwillingToPerform))
+	assert.False(t, isLDAPOperationalError(err))
+	assert.Empty(t, groups)
+}
+
+func TestLDAPLogin_UserBindTimesOut_ShouldReturnOperationalError(t *testing.T) {
+	// Arrange
+	ldapConfig := newLDAPTestConfiguration()
+	user := newLDAPTestUser()
+	ctx, strategy := newLDAPTestStrategy(t, ldapConfig,
+		&ldapConnectionMock{searchFunc: func(searchRequest *ldapclient.SearchRequest) (*ldapclient.SearchResult, error) {
+			return &ldapclient.SearchResult{Entries: []*ldapclient.Entry{&user}}, nil
+		}},
+		&ldapConnectionMock{bindFunc: func(username string, password string) error {
+			return ldapclient.NewError(ldapclient.ErrorNetwork, stderrors.New("ldap: connection timed out"))
+		}},
+	)
+
+	// Act
+	_, groups, err := strategy.ldapLogin(ctx, "alice", "correct-password")
+
+	// Assert
+	assert.True(t, isLDAPOperationalError(err))
+	assert.NotErrorIs(t, err, errLDAPUserBindRejected)
 	assert.Empty(t, groups)
 }
 
@@ -471,9 +523,10 @@ func TestLDAPLoginError_OperationalLDAPFailure_ShouldReturnServiceUnavailableErr
 	assert.Equal(t, expected.Messages[0].Text, actual.Messages[0].Text)
 }
 
-func TestLDAPLoginError_InvalidLDAPCredentials_ShouldReturnInvalidCredentialsError(t *testing.T) {
+func TestLDAPLoginError_UserBindRejected_ShouldReturnInvalidCredentialsError(t *testing.T) {
 	// Arrange
-	ldapFailure := ldapclient.NewError(ldapclient.LDAPResultInvalidCredentials, stderrors.New("invalid password"))
+	ldapFailure := fmt.Errorf("%w: %w", errLDAPUserBindRejected,
+		ldapclient.NewError(ldapclient.LDAPResultUnwillingToPerform, stderrors.New("account inactivated")))
 
 	// Act
 	err := ldapLoginError(ldapFailure)
@@ -966,6 +1019,33 @@ func TestLDAPGroupsUserMatchers_MissingSearchBase_ShouldReturnGroupsFromRemainin
 	require.NoError(t, err)
 	require.Len(t, groups, 1)
 	assert.Equal(t, group.DN, groups[0].DN)
+}
+
+func TestLDAPLogin_EveryGroupSearchBaseMissing_ShouldReturnOperationalError(t *testing.T) {
+	// Arrange
+	ldapConfig := newLDAPTestConfiguration()
+	ldapConfig.GroupSearch.BaseDN = ""
+	ldapConfig.GroupSearch.BaseDNs = []ldapSearchBase{
+		{DistinguishedName: "OU=Removed,DC=example,DC=com"},
+		{DistinguishedName: "OU=Renamed,DC=example,DC=com"},
+	}
+	user := newLDAPTestUser()
+	ctx, strategy := newLDAPTestStrategy(t, ldapConfig,
+		&ldapConnectionMock{searchFunc: func(searchRequest *ldapclient.SearchRequest) (*ldapclient.SearchResult, error) {
+			if searchRequest.BaseDN == ldapConfig.UserSearch.BaseDN {
+				return &ldapclient.SearchResult{Entries: []*ldapclient.Entry{&user}}, nil
+			}
+			return &ldapclient.SearchResult{}, ldapclient.NewError(ldapclient.LDAPResultNoSuchObject, stderrors.New("no such object"))
+		}},
+		&ldapConnectionMock{},
+	)
+
+	// Act
+	_, groups, err := strategy.ldapLogin(ctx, "alice", "correct-password")
+
+	// Assert
+	assert.True(t, isLDAPOperationalError(err))
+	assert.Empty(t, groups)
 }
 
 func TestLDAPLogin_EmptyPassword_ShouldRejectWithoutContactingDirectory(t *testing.T) {

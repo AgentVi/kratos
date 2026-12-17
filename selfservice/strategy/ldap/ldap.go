@@ -28,6 +28,7 @@ var (
 	errLDAPUserNotFound       = errors.New("LDAP user not found")
 	errLDAPMultipleUsersFound = errors.New("multiple LDAP users found")
 	errLDAPEmptyPassword      = errors.New("LDAP password is empty")
+	errLDAPUserBindRejected   = errors.New("LDAP directory rejected the user bind")
 )
 
 var dialer = net.Dialer{
@@ -252,10 +253,7 @@ func (s *Strategy) ldapLogin(ctx context.Context, username string, password stri
 	s.d.Logger().WithField("UserDN", user.DN).Debug("LDAP User Entry")
 
 	if err := s.verifyLDAPPassword(configuration, user.DN, password); err != nil {
-		if ldapclient.IsErrorWithCode(err, ldapclient.LDAPResultInvalidCredentials) {
-			return noEntry, noEntries, err
-		}
-		return noEntry, noEntries, newLDAPOperationalError(err)
+		return noEntry, noEntries, err
 	}
 
 	groups, err = s.ldapGroupEntries(configuration, serviceConnection, user)
@@ -266,14 +264,48 @@ func (s *Strategy) ldapLogin(ctx context.Context, username string, password stri
 	return user, groups, nil
 }
 
+// verifyLDAPPassword binds as the user on a connection of its own. It returns
+// an operational error when the directory could not be reached or could not
+// answer, and an error wrapping errLDAPUserBindRejected for any other failed
+// bind.
 func (s *Strategy) verifyLDAPPassword(configuration *Configuration, userDN string, password string) error {
 	connection, err := s.openLDAPConnection(configuration)
 	if err != nil {
-		return err
+		return newLDAPOperationalError(err)
 	}
 	defer s.closeLDAPConnection(connection)
 
-	return connection.Bind(userDN, password)
+	err = connection.Bind(userDN, password)
+	if err == nil {
+		return nil
+	}
+	if !isLDAPUserBindRejection(err) {
+		return newLDAPOperationalError(err)
+	}
+	// The wrapped result keeps the real code in the logged error.
+	return fmt.Errorf("%w: %w", errLDAPUserBindRejected, err)
+}
+
+// isLDAPUserBindRejection reports whether a failed user bind is an answer
+// about the account rather than a failure to reach or use the directory.
+//
+// Directories answer a wrong password with invalid credentials, but some
+// answer a locked or inactivated account with another code, such as
+// unwillingToPerform or constraintViolation. Every such answer counts as a
+// rejection. Otherwise a wrong password would show which existing accounts
+// are locked. These count as failures to reach or use the directory:
+//   - an error that is not an LDAP result;
+//   - go-ldap's own client-side errors, such as a network error or a timeout;
+//   - busy and unavailable, which describe the server and not the account.
+func isLDAPUserBindRejection(err error) bool {
+	var ldapError *ldapclient.Error
+	if !errors.As(err, &ldapError) {
+		return false
+	}
+	if ldapError.ResultCode >= ldapclient.ErrorNetwork {
+		return false
+	}
+	return !ldapclient.IsErrorAnyOf(ldapError, ldapclient.LDAPResultBusy, ldapclient.LDAPResultUnavailable)
 }
 
 func (s *Strategy) ldapUserEntry(configuration *Configuration, connection ldapConnection, username string) (found bool, user ldapclient.Entry, err error) {
@@ -373,6 +405,7 @@ func (s *Strategy) ldapGroupsUserMatchers(configuration *Configuration, connecti
 
 	groups := make([]*ldapclient.Entry, 0)
 	seenGroupDNs := make(map[string]struct{})
+	searchedBaseCount := 0
 	for _, searchBase := range searchBases {
 		entries, err := ldapSearch(connection, newLDAPSearchRequest(searchBase, filter, ldapGroupSearchAttributes(configuration)))
 		if isLDAPResultCode(err, ldapclient.LDAPResultNoSuchObject) {
@@ -382,7 +415,14 @@ func (s *Strategy) ldapGroupsUserMatchers(configuration *Configuration, connecti
 		if err != nil {
 			return noEntries, errors.Wrapf(err, "could not search LDAP groups using matchers %#v", configuration.GroupSearch.UserMatchers)
 		}
+		searchedBaseCount++
 		groups = appendUniqueLDAPEntries(groups, seenGroupDNs, entries)
+	}
+
+	// With every base missing, the user would log in without any groups and
+	// so without the permissions those groups grant.
+	if searchedBaseCount == 0 {
+		return noEntries, errors.New("none of the configured LDAP group search bases exist")
 	}
 
 	return groups, nil

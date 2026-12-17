@@ -118,9 +118,9 @@ func (s *Strategy) Config(ctx context.Context) (*Configuration, error) {
 		return nil, errors.WithStack(herodot.ErrInternalServerError.WithReasonf("Invalid LDAP configuration: %s", err))
 	}
 
-	// The setting only matters when the connection is TLS protected, so a
-	// plaintext connection gets no warning about it.
-	if configuration.TLS.InsecureSkipVerify && configuration.resolvedTLSConfig != nil {
+	// resolveTLS rejects insecure_skip_verify on a plaintext connection, so the
+	// setting here always applies to a TLS protected connection.
+	if configuration.TLS.InsecureSkipVerify {
 		// Config runs on every login, so this is logged once per process.
 		s.insecureTLSWarning.Do(func() {
 			s.d.Logger().Warn("LDAP TLS certificate verification is disabled because selfservice.methods.ldap.config.tls.insecure_skip_verify is set. Do not use this outside of development.")
