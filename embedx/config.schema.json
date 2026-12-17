@@ -1697,7 +1697,7 @@
                   "description": "LDAP Configuration",
                   "properties": {
                     "schema_id": {
-                      "description": "Sets the identity traits schema id, if not set default schema will be used" ,
+                      "description": "The identity schema ID for a user who logs in for the first time. The admin API gives an identity created with this schema an LDAP credential from its \"loginId\" trait, which it requires, and ignores any credentials in the request. So use a schema that only LDAP users have. Defaults to \"ldap\".",
                       "type": "string"
                     },
                     "ldap_url": {
@@ -1733,10 +1733,9 @@
                           "default": false
                         },
                         "min_version": {
-                          "description": "The minimum accepted TLS version. Only lower this for legacy directory servers.",
+                          "description": "The minimum accepted TLS version. Defaults to 1.2. Only lower this for legacy directory servers.",
                           "type": "string",
-                          "enum": ["1.0", "1.1", "1.2", "1.3"],
-                          "default": "1.2"
+                          "enum": ["1.0", "1.1", "1.2", "1.3"]
                         },
                         "ca_cert": {
                           "title": "Certificate Authority (PEM)",

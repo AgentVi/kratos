@@ -114,6 +114,32 @@ func TestBuildLDAPTLSConfig_PlaintextMode_ShouldReturnNoTLSConfiguration(t *test
 	assert.Nil(t, tlsConfiguration)
 }
 
+func TestBuildLDAPTLSConfig_PlaintextModeWithTLSOnlySetting_ShouldReturnError(t *testing.T) {
+	certPath, keyPath, _, _ := generateLDAPTestCertificate(t)
+
+	for name, tlsConfiguration := range map[string]ldapTLSConfiguration{
+		"server_name":          {ServerName: "directory.example.test"},
+		"insecure_skip_verify": {InsecureSkipVerify: true},
+		"min_version":          {MinVersion: "1.3"},
+		"ca_cert":              {CACert: ldapPEMSource{Path: certPath}},
+		"client_cert":          {ClientCert: ldapPEMSource{Path: certPath}},
+		"client_key":           {ClientKey: ldapPEMSource{Path: keyPath}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Arrange
+			configuration := &Configuration{URL: "ldap://directory.example.test", TLS: tlsConfiguration}
+
+			// Act
+			builtTLSConfiguration, err := buildLDAPTLSConfig(configuration, ldapTLSModePlaintext)
+
+			// Assert
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), name+" cannot be used on a plaintext connection")
+			assert.Nil(t, builtTLSConfiguration)
+		})
+	}
+}
+
 func TestBuildLDAPTLSConfig_NoTLSOptions_ShouldVerifyAgainstSystemRootsUsingURLHost(t *testing.T) {
 	// Arrange
 	configuration := &Configuration{URL: "ldaps://directory.example.test:636"}
@@ -348,6 +374,43 @@ func TestLDAPConfig_TLSModeContradictsURL_ShouldReturnConfigurationError(t *test
 	reason := pkgerrors.Cause(err).(*herodot.DefaultError).ReasonField
 	assert.Contains(t, reason, "Invalid LDAP configuration")
 	assert.Contains(t, reason, ldapTLSModeStartTLS)
+}
+
+func TestLDAPConfig_CACertWithoutModeOnPlaintextURL_ShouldReturnConfigurationError(t *testing.T) {
+	// Arrange
+	certPath, _, _, _ := generateLDAPTestCertificate(t)
+	ldapConfig := newLDAPTestConfiguration()
+	ldapConfig.URL = "ldap://directory.example.test"
+	ldapConfig.TLS.CACert = ldapPEMSource{Path: certPath}
+	ctx, strategy := newLDAPTestStrategy(t, ldapConfig)
+
+	// Act
+	_, err := strategy.Config(ctx)
+
+	// Assert
+	require.Error(t, err)
+	reason := pkgerrors.Cause(err).(*herodot.DefaultError).ReasonField
+	assert.Contains(t, reason, "Invalid LDAP configuration")
+	assert.Contains(t, reason, "ca_cert cannot be used on a plaintext connection")
+}
+
+func TestLDAPConfig_CACertWithInsecurePlaintextMode_ShouldReturnConfigurationError(t *testing.T) {
+	// Arrange
+	certPath, _, _, _ := generateLDAPTestCertificate(t)
+	ldapConfig := newLDAPTestConfiguration()
+	ldapConfig.URL = "ldap://directory.example.test"
+	ldapConfig.TLS.Mode = ldapTLSModePlaintext
+	ldapConfig.TLS.CACert = ldapPEMSource{Path: certPath}
+	ctx, strategy := newLDAPTestStrategy(t, ldapConfig)
+
+	// Act
+	_, err := strategy.Config(ctx)
+
+	// Assert
+	require.Error(t, err)
+	reason := pkgerrors.Cause(err).(*herodot.DefaultError).ReasonField
+	assert.Contains(t, reason, "Invalid LDAP configuration")
+	assert.Contains(t, reason, "ca_cert cannot be used on a plaintext connection")
 }
 
 func TestLDAPConfig_NoTLSConfiguration_ShouldRemainPlaintext(t *testing.T) {

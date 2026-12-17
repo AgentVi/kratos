@@ -13,6 +13,8 @@ v1.1.0). It is not an official Ory release and is not endorsed by Ory Corp.
 Added files
 -----------
 - selfservice/strategy/ldap/                LDAP login strategy (all files)
+- selfservice/hook/web_hook_response_test.go
+                                            Tests for the identity ID copy from webhook responses
 - persistence/sql/migrations/sql/20240216140601000000_credential_types_ldap.*.sql
                                             Adds the "ldap" credential type
 - contrib/quickstart/kratos/ldap/           Example configuration and identity schema
@@ -51,6 +53,7 @@ Modified files
 - identity/credentials.go                   Adds the "ldap" credential type
 - identity/handler.go                       Creates LDAP credentials for identities created
                                             with schema "ldap" (identityFromCreateIdentityBody)
+- identity/handler_test.go                  Tests that an "ldap" identity needs a loginId trait
 - schema/errors.go                          Adds NewLDAPStatusServiceUnavailable
 - selfservice/flow/login/error.go           Sends the login failure event
 - selfservice/flow/login/flow.go            Holds the login attempt of the request
@@ -60,12 +63,17 @@ Modified files
 - selfservice/flow/registration/sort.go     Orders LDAP UI nodes
 - selfservice/flow/settings/hook.go         Maps the "ldap" method to its UI node group
 - selfservice/flow/settings/sort.go         Orders LDAP UI nodes
+<<<<<<< HEAD
 - selfservice/hook/web_hook.go              Copies the identity ID from webhook responses
                                             (parseWebhookResponse)
 - selfservice/strategy/lookup/login.go,
   selfservice/strategy/password/login.go,
   selfservice/strategy/totp/login.go,
   selfservice/strategy/webauthn/login.go    Record failed logins for the login events
+=======
+- selfservice/hook/web_hook.go              Copies the identity ID from webhook responses onto
+                                            an identity without an ID (parseWebhookResponse)
+>>>>>>> origin/feature/handle-users-and-groups-in-different-branches
 - text/id.go                                Adds the ErrorLdapServiceUnavailable message ID
 - text/message_validation.go                Adds the LDAP service unavailable message
 - ui/node/node.go                           Adds the "ldap" UI node group

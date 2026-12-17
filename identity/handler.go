@@ -1,5 +1,5 @@
 // Copyright © 2023 Ory Corp
-// Modifications Copyright © 2024 Irisity AB
+// Modifications Copyright © 2024-2026 Irisity AB
 // SPDX-License-Identifier: Apache-2.0
 
 package identity
@@ -29,6 +29,7 @@ import (
 
 	"github.com/julienschmidt/httprouter"
 	"github.com/pkg/errors"
+	"github.com/tidwall/gjson"
 
 	"github.com/ory/x/decoderx"
 	"github.com/ory/x/jsonx"
@@ -517,15 +518,18 @@ func (h *Handler) identityFromCreateIdentityBody(ctx context.Context, cr *Create
 
 	// TODO! Generate a new version of kratos-client-go sdk with added support for LDAP Credentials.
 	// HACK! ory/kratos-client-go v1.0.0 sdk do not support LDAP credentials so we modify the incoming request and add LDAP credentials.
-	if i.SchemaID == CredentialsTypeLDAP.String() {
+	if ldapSchemaID := h.ldapUserSchemaID(ctx); i.SchemaID == ldapSchemaID {
 		var traits map[string]interface{}
 
-		err := json.Unmarshal(i.Traits, &traits)
-		if err != nil {
-			return nil, err
+		if err := json.Unmarshal(i.Traits, &traits); err != nil {
+			return nil, errors.WithStack(herodot.ErrBadRequest.WithReasonf("An identity with schema %q must have traits that are a JSON object.", ldapSchemaID).WithWrap(err))
 		}
 
-		loginId := traits["loginId"].(string)
+		loginId, ok := traits["loginId"].(string)
+		if !ok || loginId == "" {
+			return nil, errors.WithStack(herodot.ErrBadRequest.WithReasonf("An identity with schema %q must have a non-empty string trait \"loginId\".", ldapSchemaID))
+		}
+
 		cred, err := h.newLDAPCredentials(loginId)
 		if err != nil {
 			return nil, err
@@ -539,6 +543,15 @@ func (h *Handler) identityFromCreateIdentityBody(ctx context.Context, cr *Create
 	}
 
 	return i, nil
+}
+
+// ldapUserSchemaID returns the identity schema of LDAP users. It is the LDAP
+// method's schema_id, or "ldap" when schema_id is not set. The LDAP strategy
+// gives a user who logs in for the first time the same schema.
+func (h *Handler) ldapUserSchemaID(ctx context.Context) string {
+	ldapConfig := h.r.Config().SelfServiceStrategy(ctx, CredentialsTypeLDAP.String()).Config
+
+	return LDAPUserSchemaID(gjson.GetBytes(ldapConfig, "schema_id").String())
 }
 
 func (h *Handler) newLDAPCredentials(dn string) (*Credentials, error) {
