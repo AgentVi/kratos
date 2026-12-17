@@ -345,11 +345,7 @@ func TestLDAPLogin_InvalidPassword_ShouldReturnInvalidCredentialsError(t *testin
 	assert.Empty(t, groups)
 }
 
-<<<<<<< HEAD
 func TestLDAPLogin_InvalidPassword_ShouldReturnTheFoundUser(t *testing.T) {
-=======
-func TestLDAPLogin_UserBindUnwillingToPerform_ShouldReturnUserBindRejectedError(t *testing.T) {
->>>>>>> origin/feature/handle-users-and-groups-in-different-branches
 	// Arrange
 	ldapConfig := newLDAPTestConfiguration()
 	user := newLDAPTestUser()
@@ -358,21 +354,51 @@ func TestLDAPLogin_UserBindUnwillingToPerform_ShouldReturnUserBindRejectedError(
 			return &ldapclient.SearchResult{Entries: []*ldapclient.Entry{&user}}, nil
 		}},
 		&ldapConnectionMock{bindFunc: func(username string, password string) error {
-<<<<<<< HEAD
 			return ldapclient.NewError(ldapclient.LDAPResultInvalidCredentials, stderrors.New("invalid password"))
-=======
-			return ldapclient.NewError(ldapclient.LDAPResultUnwillingToPerform, stderrors.New("account inactivated"))
->>>>>>> origin/feature/handle-users-and-groups-in-different-branches
 		}},
 	)
 
 	// Act
-<<<<<<< HEAD
 	actualUser, _, _ := strategy.ldapLogin(ctx, "ALICE", "incorrect-password")
 
 	// Assert
 	assert.Equal(t, user.DN, actualUser.DN)
-=======
+}
+
+func TestLDAPLogin_UserBindUnwillingToPerform_ShouldReturnTheFoundUser(t *testing.T) {
+	// Arrange
+	ldapConfig := newLDAPTestConfiguration()
+	user := newLDAPTestUser()
+	ctx, strategy := newLDAPTestStrategy(t, ldapConfig,
+		&ldapConnectionMock{searchFunc: func(searchRequest *ldapclient.SearchRequest) (*ldapclient.SearchResult, error) {
+			return &ldapclient.SearchResult{Entries: []*ldapclient.Entry{&user}}, nil
+		}},
+		&ldapConnectionMock{bindFunc: func(username string, password string) error {
+			return ldapclient.NewError(ldapclient.LDAPResultUnwillingToPerform, stderrors.New("account inactivated"))
+		}},
+	)
+
+	// Act
+	actualUser, _, _ := strategy.ldapLogin(ctx, "ALICE", "password")
+
+	// Assert
+	assert.Equal(t, user.DN, actualUser.DN)
+}
+
+func TestLDAPLogin_UserBindUnwillingToPerform_ShouldReturnUserBindRejectedError(t *testing.T) {
+	// Arrange
+	ldapConfig := newLDAPTestConfiguration()
+	user := newLDAPTestUser()
+	ctx, strategy := newLDAPTestStrategy(t, ldapConfig,
+		&ldapConnectionMock{searchFunc: func(searchRequest *ldapclient.SearchRequest) (*ldapclient.SearchResult, error) {
+			return &ldapclient.SearchResult{Entries: []*ldapclient.Entry{&user}}, nil
+		}},
+		&ldapConnectionMock{bindFunc: func(username string, password string) error {
+			return ldapclient.NewError(ldapclient.LDAPResultUnwillingToPerform, stderrors.New("account inactivated"))
+		}},
+	)
+
+	// Act
 	_, groups, err := strategy.ldapLogin(ctx, "alice", "incorrect-password")
 
 	// Assert
@@ -402,7 +428,6 @@ func TestLDAPLogin_UserBindTimesOut_ShouldReturnOperationalError(t *testing.T) {
 	assert.True(t, isLDAPOperationalError(err))
 	assert.NotErrorIs(t, err, errLDAPUserBindRejected)
 	assert.Empty(t, groups)
->>>>>>> origin/feature/handle-users-and-groups-in-different-branches
 }
 
 func TestLDAPGroupsFromUserMemberOf_OneKnownAndOneMissingGroup_ShouldReturnKnownGroup(t *testing.T) {

@@ -23,6 +23,21 @@ func TestLDAPLoginFailure_EveryLDAPLoginError_ShouldBeClassifiedForTheLoginEvent
 	findUser := func(searchRequest *ldapclient.SearchRequest) (*ldapclient.SearchResult, error) {
 		return &ldapclient.SearchResult{Entries: []*ldapclient.Entry{&user}}, nil
 	}
+	// rejectUserBind finds the user and then fails the bind as the user with
+	// the result code and diagnostic message a directory sends.
+	rejectUserBind := func(resultCode uint16, diagnosticMessage string) func() []*ldapConnectionMock {
+		return func() []*ldapConnectionMock {
+			return []*ldapConnectionMock{
+				{searchFunc: findUser},
+				{bindFunc: func(string, string) error {
+					return ldapclient.NewError(resultCode, stderrors.New(diagnosticMessage))
+				}},
+			}
+		}
+	}
+	activeDirectoryBindError := func(dataCode string) string {
+		return "80090308: LdapErr: DSID-0C09042A, comment: AcceptSecurityContext error, data " + dataCode + ", v3839"
+	}
 
 	for _, tc := range []struct {
 		name         string
@@ -89,6 +104,89 @@ func TestLDAPLoginFailure_EveryLDAPLoginError_ShouldBeClassifiedForTheLoginEvent
 			result:       login.EventResultDenied,
 			reason:       login.ReasonInvalidCredentials,
 			reasonDetail: login.ReasonDetailWrongPassword,
+		},
+		{
+			name:         "Active Directory wrong password",
+			connections:  rejectUserBind(ldapclient.LDAPResultInvalidCredentials, activeDirectoryBindError("52e")),
+			result:       login.EventResultDenied,
+			reason:       login.ReasonInvalidCredentials,
+			reasonDetail: login.ReasonDetailWrongPassword,
+		},
+		{
+			name:         "Active Directory logon not allowed at this time",
+			connections:  rejectUserBind(ldapclient.LDAPResultInvalidCredentials, activeDirectoryBindError("530")),
+			result:       login.EventResultDenied,
+			reason:       login.ReasonInvalidCredentials,
+			reasonDetail: login.ReasonDetailLogonRestricted,
+		},
+		{
+			name:         "Active Directory logon not allowed from this workstation",
+			connections:  rejectUserBind(ldapclient.LDAPResultInvalidCredentials, activeDirectoryBindError("531")),
+			result:       login.EventResultDenied,
+			reason:       login.ReasonInvalidCredentials,
+			reasonDetail: login.ReasonDetailLogonRestricted,
+		},
+		{
+			name:         "Active Directory password expired",
+			connections:  rejectUserBind(ldapclient.LDAPResultInvalidCredentials, activeDirectoryBindError("532")),
+			result:       login.EventResultDenied,
+			reason:       login.ReasonInvalidCredentials,
+			reasonDetail: login.ReasonDetailPasswordExpired,
+		},
+		{
+			name:         "Active Directory account disabled",
+			connections:  rejectUserBind(ldapclient.LDAPResultInvalidCredentials, activeDirectoryBindError("533")),
+			result:       login.EventResultDenied,
+			reason:       login.ReasonInvalidCredentials,
+			reasonDetail: login.ReasonDetailAccountDisabled,
+		},
+		{
+			name:         "Active Directory account expired",
+			connections:  rejectUserBind(ldapclient.LDAPResultInvalidCredentials, activeDirectoryBindError("701")),
+			result:       login.EventResultDenied,
+			reason:       login.ReasonInvalidCredentials,
+			reasonDetail: login.ReasonDetailAccountExpired,
+		},
+		{
+			name:         "Active Directory password must be reset",
+			connections:  rejectUserBind(ldapclient.LDAPResultInvalidCredentials, activeDirectoryBindError("773")),
+			result:       login.EventResultDenied,
+			reason:       login.ReasonInvalidCredentials,
+			reasonDetail: login.ReasonDetailPasswordExpired,
+		},
+		{
+			name:         "Active Directory account locked out",
+			connections:  rejectUserBind(ldapclient.LDAPResultInvalidCredentials, activeDirectoryBindError("775")),
+			result:       login.EventResultDenied,
+			reason:       login.ReasonInvalidCredentials,
+			reasonDetail: login.ReasonDetailAccountLocked,
+		},
+		{
+			name:         "Active Directory upper case data code",
+			connections:  rejectUserBind(ldapclient.LDAPResultInvalidCredentials, activeDirectoryBindError("52E")),
+			result:       login.EventResultDenied,
+			reason:       login.ReasonInvalidCredentials,
+			reasonDetail: login.ReasonDetailWrongPassword,
+		},
+		{
+			name:         "Active Directory unknown data code",
+			connections:  rejectUserBind(ldapclient.LDAPResultInvalidCredentials, activeDirectoryBindError("999")),
+			result:       login.EventResultDenied,
+			reason:       login.ReasonInvalidCredentials,
+			reasonDetail: login.ReasonDetailWrongPassword,
+		},
+		{
+			name:         "account inactivated on another directory",
+			connections:  rejectUserBind(ldapclient.LDAPResultUnwillingToPerform, "account inactivated"),
+			result:       login.EventResultDenied,
+			reason:       login.ReasonInvalidCredentials,
+			reasonDetail: login.ReasonDetailAccountRejected,
+		},
+		{
+			name:        "bind as the user times out",
+			connections: rejectUserBind(ldapclient.ErrorNetwork, "ldap: connection timed out"),
+			result:      login.EventResultFailure,
+			reason:      login.ReasonLDAPUnavailable,
 		},
 		{
 			name: "service account bind fails",
@@ -184,6 +282,22 @@ func TestLDAPLoginFailure_EveryLDAPLoginError_ShouldBeClassifiedForTheLoginEvent
 			assert.Equal(t, tc.reasonDetail, failure.ReasonDetail)
 		})
 	}
+}
+
+func TestLDAPLoginFailure_EmptyPassword_ShouldBeAWrongPassword(t *testing.T) {
+	// Arrange
+	ctx, strategy := newLDAPTestStrategy(t, newLDAPTestConfiguration())
+	_, _, err := strategy.ldapLogin(ctx, "alice", "")
+	require.Error(t, err)
+
+	// Act
+	failure, ok := ldapLoginFailure(err)
+
+	// Assert
+	require.True(t, ok, "%+v", err)
+	assert.Equal(t, login.EventResultDenied, failure.Result)
+	assert.Equal(t, login.ReasonInvalidCredentials, failure.Reason)
+	assert.Equal(t, login.ReasonDetailWrongPassword, failure.ReasonDetail)
 }
 
 func TestLDAPLoginFailure_ConfigurationFailure_ShouldNotProduceAnEvent(t *testing.T) {

@@ -6,8 +6,11 @@ package ldap
 import (
 	"context"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
 
+	ldapclient "github.com/go-ldap/ldap/v3"
 	"github.com/gofrs/uuid"
 	"github.com/ory/herodot"
 	"github.com/ory/kratos/identity"
@@ -55,7 +58,6 @@ func ldapLoginError(err error) error {
 	return err
 }
 
-<<<<<<< HEAD
 // ldapLoginFailure classifies an error of ldapLogin for the login event. It
 // returns false for errors that must not produce an event, such as a broken
 // configuration.
@@ -73,13 +75,53 @@ func ldapLoginFailure(err error) (login.Failure, bool) {
 		failure.ReasonDetail = login.ReasonDetailUnknownUser
 	case errors.Is(err, errLDAPMultipleUsersFound):
 		failure.ReasonDetail = login.ReasonDetailAmbiguousUser
-	case ldapclient.IsErrorWithCode(err, ldapclient.LDAPResultInvalidCredentials):
+	case errors.Is(err, errLDAPEmptyPassword):
 		failure.ReasonDetail = login.ReasonDetailWrongPassword
+	case errors.Is(err, errLDAPUserBindRejected):
+		failure.ReasonDetail = ldapBindRejectionDetail(err)
 	default:
 		return login.Failure{}, false
 	}
 
 	return failure, true
+}
+
+// activeDirectoryBindDetails maps the data code of an Active Directory bind
+// error to a reason detail. Active Directory answers most rejected binds with
+// invalid credentials, and gives the cause only as "data <code>" in the
+// diagnostic message, such as "80090308: LdapErr: DSID-0C09042A, comment:
+// AcceptSecurityContext error, data 775, v3839".
+var activeDirectoryBindDetails = map[string]string{
+	"52e": login.ReasonDetailWrongPassword,
+	"530": login.ReasonDetailLogonRestricted,
+	"531": login.ReasonDetailLogonRestricted,
+	"532": login.ReasonDetailPasswordExpired,
+	"533": login.ReasonDetailAccountDisabled,
+	"701": login.ReasonDetailAccountExpired,
+	"773": login.ReasonDetailPasswordExpired,
+	"775": login.ReasonDetailAccountLocked,
+}
+
+var activeDirectoryDataCode = regexp.MustCompile(`\bdata ([0-9a-fA-F]+)\b`)
+
+// ldapBindRejectionDetail returns the reason detail of a bind as the user that
+// the directory rejected. It takes the cause from Active Directory's data code
+// when the diagnostic message has a known one. Otherwise invalid credentials
+// count as a wrong password, and any other result code, such as
+// unwillingToPerform for an inactivated account, as a rejected account.
+func ldapBindRejectionDetail(err error) string {
+	var ldapError *ldapclient.Error
+	if errors.As(err, &ldapError) && ldapError.Err != nil {
+		if match := activeDirectoryDataCode.FindStringSubmatch(ldapError.Err.Error()); match != nil {
+			if detail, found := activeDirectoryBindDetails[strings.ToLower(match[1])]; found {
+				return detail
+			}
+		}
+	}
+	if isLDAPResultCode(err, ldapclient.LDAPResultInvalidCredentials) {
+		return login.ReasonDetailWrongPassword
+	}
+	return login.ReasonDetailAccountRejected
 }
 
 // knownIdentityID returns the ID of the identity behind a failed LDAP login,
@@ -118,7 +160,8 @@ func (s *Strategy) knownIdentityID(r *http.Request, typedIdentifier string, user
 		return uuid.Nil
 	}
 	return i.ID
-=======
+}
+
 // isLDAPUserCausedFailure reports whether a failed LDAP login comes from what
 // the user typed, such as an unknown username or a wrong password, rather than
 // from a fault an operator must fix. Several users with one username is a
@@ -127,7 +170,6 @@ func isLDAPUserCausedFailure(err error) bool {
 	return errors.Is(err, errLDAPUserNotFound) ||
 		errors.Is(err, errLDAPEmptyPassword) ||
 		errors.Is(err, errLDAPUserBindRejected)
->>>>>>> origin/feature/handle-users-and-groups-in-different-branches
 }
 
 func (s *Strategy) Login(w http.ResponseWriter, r *http.Request, f *login.Flow, _ *session.Session) (i *identity.Identity, err error) {
@@ -155,17 +197,14 @@ func (s *Strategy) Login(w http.ResponseWriter, r *http.Request, f *login.Flow, 
 
 	user, groups, err := s.ldapLogin(r.Context(), p.Identifier, p.Password)
 	if err != nil {
-<<<<<<< HEAD
-		s.d.Logger().WithError(err).Error()
-		if failure, ok := ldapLoginFailure(err); ok {
-			failure.IdentityID = s.knownIdentityID(r, p.Identifier, user)
-			f.RecordFailure(failure)
-=======
 		if isLDAPUserCausedFailure(err) {
 			s.d.Logger().WithError(err).Info("LDAP login rejected")
 		} else {
 			s.d.Logger().WithError(err).Error("LDAP login failed")
->>>>>>> origin/feature/handle-users-and-groups-in-different-branches
+		}
+		if failure, ok := ldapLoginFailure(err); ok {
+			failure.IdentityID = s.knownIdentityID(r, p.Identifier, user)
+			f.RecordFailure(failure)
 		}
 		return nil, s.handleLoginError(w, r, f, &p, ldapLoginError(err))
 	}

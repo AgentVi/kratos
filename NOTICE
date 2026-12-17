@@ -63,17 +63,12 @@ Modified files
 - selfservice/flow/registration/sort.go     Orders LDAP UI nodes
 - selfservice/flow/settings/hook.go         Maps the "ldap" method to its UI node group
 - selfservice/flow/settings/sort.go         Orders LDAP UI nodes
-<<<<<<< HEAD
-- selfservice/hook/web_hook.go              Copies the identity ID from webhook responses
-                                            (parseWebhookResponse)
+- selfservice/hook/web_hook.go              Copies the identity ID from webhook responses onto
+                                            an identity without an ID (parseWebhookResponse)
 - selfservice/strategy/lookup/login.go,
   selfservice/strategy/password/login.go,
   selfservice/strategy/totp/login.go,
   selfservice/strategy/webauthn/login.go    Record failed logins for the login events
-=======
-- selfservice/hook/web_hook.go              Copies the identity ID from webhook responses onto
-                                            an identity without an ID (parseWebhookResponse)
->>>>>>> origin/feature/handle-users-and-groups-in-different-branches
 - text/id.go                                Adds the ErrorLdapServiceUnavailable message ID
 - text/message_validation.go                Adds the LDAP service unavailable message
 - ui/node/node.go                           Adds the "ldap" UI node group

@@ -337,22 +337,6 @@ generic across arbitrary identity schemas.
 - `ldapOperationalError` (`ldap.go`) wraps any error that reflects a
   directory/connection/search failure as opposed to a credentials problem.
   `isLDAPOperationalError` unwraps via `errors.As` to detect it anywhere in
-<<<<<<< HEAD
-  an error chain. These map to a 503-style "service unavailable" response.
-- `errLDAPUserNotFound` and `errLDAPMultipleUsersFound` are sentinel errors
-  (`errors.New`, matched with `errors.Is`) that both map to the generic
-  "invalid credentials" response, alongside an actual LDAP invalid-password
-  bind result — so an attacker cannot distinguish "wrong password" from
-  "no such user" from "directory has duplicate accounts for this username".
-- The login notification event still tells these apart. `ldapLoginFailure`
-  (`login.go`) maps the same errors to `reason: invalid_credentials` with
-  `reason_detail` `unknown_user`, `ambiguous_user` or `wrong_password`, and
-  operational errors to `result: failure, reason: ldap_unavailable`. Errors it
-  does not know, such as a broken configuration, produce no event. The
-  strategy records the submitted `ldap_identifier` and looks up the identity
-  with `FindByCredentialsIdentifier(ldap, identifier)`. See
-  [README_LOGIN_EVENTS.md](README_LOGIN_EVENTS.md).
-=======
   an error chain. These map to `schema.NewLDAPStatusServiceUnavailable()`,
   message 4000037: "Unable to connect to the domain server, please contact
   your IT admin for assistance". The error is a `schema.ValidationError`,
@@ -369,7 +353,18 @@ generic across arbitrary identity schemas.
   (206), not with invalid credentials. Without the early check, that code
   would count as an operational error, and only a username that exists would
   get the service-unavailable message.
->>>>>>> origin/feature/handle-users-and-groups-in-different-branches
+- The login notification event still tells these apart. `ldapLoginFailure`
+  (`login.go`) maps them to `reason: invalid_credentials` with a
+  `reason_detail`: `unknown_user`, `ambiguous_user`, `wrong_password` for a
+  wrong or empty password, and for a rejected bind as the user the cause from
+  Active Directory's data code (`password_expired`, `account_disabled`,
+  `account_expired`, `account_locked`, `logon_restricted`), or
+  `account_rejected` for a result code other than invalid credentials.
+  Operational errors map to `result: failure, reason: ldap_unavailable`.
+  Errors it does not know, such as a broken configuration, produce no event.
+  The strategy records the submitted `ldap_identifier` and looks up the
+  identity with `FindByCredentialsIdentifier(ldap, identifier)`. See
+  [README_LOGIN_EVENTS.md](README_LOGIN_EVENTS.md).
 
 ## Connections, paging, and timeouts
 
@@ -415,7 +410,9 @@ rejections, config decoding of `base_dns`, the
 `Config → validate → resolveLDAPSearchBases` chain, and the
 TLS wiring (dial options per mode, StartTLS ordering relative to bind, and the
 fail-closed behaviour on a failed upgrade).
-<<<<<<< HEAD
+`login_test.go` covers the identity lookup in `login.go` against a fake
+identity pool: a database error is returned, and only "no rows" means that no
+identity is stored yet.
 `login_event_test.go` runs `ldapLogin` against the mock for every failure the
 login event reports (unknown, ambiguous across search bases, wrong password,
 service bind, user and group search, StartTLS, LDAPS handshake and dial
@@ -428,11 +425,6 @@ against the `FakeDirectory` from `export_test.go`, with an `after` web hook
 that creates the identity on the first login and rejects one user, and checks the login events, including that the success event of a
 first login carries the identity the hook created.
 
-=======
-`login_test.go` covers the identity lookup in `login.go` against a fake
-identity pool: a database error is returned, and only "no rows" means that no
-identity is stored yet.
->>>>>>> origin/feature/handle-users-and-groups-in-different-branches
 `embedx/embedx_test.go` additionally verifies that the JSON schema itself
 rejects `base_dn` and `base_dns` being configured together for both
 `user_search` and `group_search`.

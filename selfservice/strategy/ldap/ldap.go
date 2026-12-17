@@ -260,14 +260,12 @@ func (s *Strategy) ldapLogin(ctx context.Context, username string, password stri
 	s.d.Logger().WithField("UserDN", user.DN).Debug("LDAP User Entry")
 
 	if err := s.verifyLDAPPassword(configuration, user.DN, password); err != nil {
-<<<<<<< HEAD
-		if ldapclient.IsErrorWithCode(err, ldapclient.LDAPResultInvalidCredentials) {
+		// The login event looks up the identity of a rejected bind by the
+		// directory's username, so the found user goes back with the error.
+		if errors.Is(err, errLDAPUserBindRejected) {
 			return user, noEntries, err
 		}
-		return noEntry, noEntries, newLDAPOperationalError(err)
-=======
 		return noEntry, noEntries, err
->>>>>>> origin/feature/handle-users-and-groups-in-different-branches
 	}
 
 	groups, err = s.ldapGroupEntries(configuration, serviceConnection, user)

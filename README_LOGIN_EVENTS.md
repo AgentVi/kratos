@@ -150,9 +150,15 @@ Only these failures produce an event:
 | --- | --- | --- | --- | --- |
 | `login` | `denied` | `invalid_credentials` | `unknown_user` | Password: no identity has the identifier. LDAP: the directory has no such user. |
 | `login` | `denied` | `invalid_credentials` | `ambiguous_user` | LDAP: several directory entries match the username, also across search bases. |
-| `login` | `denied` | `invalid_credentials` | `wrong_password` | Password or LDAP: the password is wrong. A password longer than the 72 bytes bcrypt can check counts as wrong. |
+| `login` | `denied` | `invalid_credentials` | `wrong_password` | Password or LDAP: the password is wrong. A password longer than the 72 bytes bcrypt can check counts as wrong. LDAP: also an empty password, and a bind the directory answers with invalid credentials but no known Active Directory data code. |
+| `login` | `denied` | `invalid_credentials` | `password_expired` | LDAP, Active Directory: the password has expired (data code `532`) or must be reset (`773`). |
+| `login` | `denied` | `invalid_credentials` | `account_disabled` | LDAP, Active Directory: the account is disabled (data code `533`). |
+| `login` | `denied` | `invalid_credentials` | `account_expired` | LDAP, Active Directory: the account has expired (data code `701`). |
+| `login` | `denied` | `invalid_credentials` | `account_locked` | LDAP, Active Directory: the account is locked out (data code `775`). |
+| `login` | `denied` | `invalid_credentials` | `logon_restricted` | LDAP, Active Directory: the account may not log in at this time (data code `530`) or from this workstation (`531`). |
+| `login` | `denied` | `invalid_credentials` | `account_rejected` | LDAP: the directory rejected the bind as the user with a result code other than invalid credentials, such as `unwillingToPerform` for an inactivated account. |
 | `login` | `denied` | `identity_disabled` | | The identity is not active. |
-| `login` | `failure` | `ldap_unavailable` | | LDAP: dial, LDAPS or StartTLS handshake, service bind, user or group search failed, or the bind as the user failed for a reason other than a wrong password. |
+| `login` | `failure` | `ldap_unavailable` | | LDAP: dial, LDAPS or StartTLS handshake, service bind, user or group search failed, or the bind as the user failed because the directory could not be reached or answered busy or unavailable. |
 | `login` | `denied` | `authorization_denied` | | An `after` login hook rejected the login, for example an `after` web hook with `response.parse`. |
 | `verified` (`detail: mfa`) | `denied` | `invalid_credentials` | `invalid_code` | TOTP code or lookup code is wrong. |
 | `verified` (`detail: mfa`) | `denied` | `invalid_credentials` | `code_already_used` | The lookup code was used before. |
@@ -160,6 +166,12 @@ Only these failures produce an event:
 
 The user always sees the same generic message for the `invalid_credentials`
 cases, `reason_detail` is only in the event.
+
+Active Directory answers most rejected binds with the invalid credentials
+result code, and gives the cause only as a data code in its diagnostic
+message, such as `AcceptSecurityContext error, data 775`. The LDAP strategy
+reads that code for the `reason_detail` (`ldapBindRejectionDetail` in
+`selfservice/strategy/ldap/login.go`).
 
 Expired flows, CSRF failures, invalid payloads, "already logged in",
 configuration problems and internal errors produce no event. A stored
@@ -170,13 +182,14 @@ sees the same message as for a wrong password.
 `identity_id` of a failure:
 
 - Password, wrong password: the identity that has the identifier.
-- LDAP, wrong password or failed group search: the identity whose LDAP
-  credentials have the user's username as the directory stores it, as for a
-  successful login. The user may have typed it in another case.
+- LDAP, a bind as the user that the directory rejected, or a failed group
+  search: the identity whose LDAP credentials have the user's username as the
+  directory stores it, as for a successful login. The user may have typed it
+  in another case.
 - LDAP, every other failure: the identity whose LDAP credentials have the
-  identifier the user typed. This covers every other `ldap_unavailable`
-  failure, including a bind as the user that fails for a reason other than a
-  wrong password.
+  identifier the user typed. This covers an empty password and every other
+  `ldap_unavailable` failure, including a bind as the user that fails because
+  the directory could not be reached.
 - LDAP: `null` if there is no such identity, for example before the first
   successful login.
 - Disabled identity, hook rejection and MFA: the identity that logged in.
