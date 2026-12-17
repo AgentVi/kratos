@@ -1,4 +1,5 @@
 // Copyright © 2023 Ory Corp
+// Modifications Copyright © 2026 Irisity AB
 // SPDX-License-Identifier: Apache-2.0
 
 package login
@@ -14,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/ory/herodot"
 	"github.com/ory/kratos/driver/config"
 	"github.com/ory/kratos/hydra"
 	"github.com/ory/kratos/identity"
@@ -26,6 +28,7 @@ import (
 	"github.com/ory/kratos/x"
 	"github.com/ory/kratos/x/events"
 	"github.com/ory/x/otelx"
+	"github.com/ory/x/sqlcon"
 )
 
 type (
@@ -194,6 +197,29 @@ func (e *HookExecutor) PostLoginHook(
 			WithField("identity_id", i.ID).
 			WithField("flow_method", a.Active).
 			Debug("ExecuteLoginPostHook completed successfully.")
+	}
+
+	// An after login web hook with response.parse can answer with the ID of the
+	// identity. For a first LDAP login, the receiver creates the identity and
+	// the strategy's identity only exists in memory: it has no ID and no NID.
+	// Continue with the identity that was saved, or saving and checking the
+	// session fails with "Received empty nid.". s.Activate checked only the
+	// strategy's identity, so the saved identity is checked here.
+	if s.Identity != nil && s.Identity.ID != i.ID {
+		saved, err := e.d.PrivilegedIdentityPool().GetIdentityConfidential(r.Context(), s.Identity.ID)
+		if errors.Is(err, sqlcon.ErrNoRows) {
+			return e.handleLoginError(w, r, g, a, i, errors.WithStack(herodot.ErrInternalServerError.
+				WithReason("An after login hook answered with the ID of an identity that does not exist.").
+				WithDetail("identity_id", s.Identity.ID)))
+		} else if err != nil {
+			return e.handleLoginError(w, r, g, a, i, errors.WithStack(err))
+		}
+		if !saved.IsActive() {
+			return e.handleLoginError(w, r, g, a, i, errors.WithStack(session.ErrIdentityDisabled.WithDetail("identity_id", saved.ID)))
+		}
+		i = saved
+		classified.Identity, classified.IdentityID = saved, saved.ID
+		s.Identity, s.IdentityID = saved.CopyWithoutCredentials(), saved.ID
 	}
 
 	if a.Type == flow.TypeAPI {

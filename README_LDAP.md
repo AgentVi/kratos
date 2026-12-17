@@ -237,7 +237,14 @@ them (dial timeout 9s, request/read timeout 8s via `SetTimeout`):
   through the admin API, which gives an identity with that schema an LDAP
   credential from its `traits.loginId`, requires that trait, and ignores any
   credentials in the request (`identity.LDAPUserSchemaID`). So use a schema
-  that only LDAP users have,
+  that only LDAP users have. The web hook answers with the ID of the
+  identity it created. `PostLoginHook` (`selfservice/flow/login/hook.go`)
+  notices that a hook changed the identity's ID and continues with the saved
+  identity from the database, so the session, the AAL check, the response
+  and the OAuth2 login challenge all use the saved identity and not the
+  in-memory one, which has no NID. If the hook answers with an ID that
+  doesn't exist, the login fails with an internal error, and if the identity
+  is disabled, with "This account was disabled.",
 - re-derives the identity's `traits` from the current directory data
   (`extractIdentityTraits`, see below) in these cases:
   - `update_user_identity.enabled` is true and the stored identity is older
@@ -400,6 +407,12 @@ fail-closed behaviour on a failed upgrade).
 `login_test.go` covers the identity lookup in `login.go` against a fake
 identity pool: a database error is returned, and only "no rows" means that no
 identity is stored yet.
+`first_login_test.go` is an external test package (`ldap_test`), so it can
+use `internal/testhelpers` and a full registry. It logs in through the public
+API (API, browser and SPA flows) against `FakeDirectory` from `export_test.go`,
+with an `after` web hook that creates the identity on the first login, and
+with `session.whoami.required_aal: highest_available`.
+
 `embedx/embedx_test.go` additionally verifies that the JSON schema itself
 rejects `base_dn` and `base_dns` being configured together for both
 `user_search` and `group_search`.
@@ -408,7 +421,7 @@ Run this package's tests, together with the config schema tests in `embedx`,
 with:
 
 ```sh
-go test ./selfservice/strategy/ldap/... ./embedx/...
+go test -tags sqlite ./selfservice/strategy/ldap/... ./embedx/...
 ```
 
 ## Trying it out
