@@ -4,6 +4,7 @@
 package ldap
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -97,12 +98,10 @@ func (s *Strategy) Login(w http.ResponseWriter, r *http.Request, f *login.Flow, 
 		time.Now().After(i.UpdatedAt.Add(conf.UpdateUserIdentity.RefreshTime.Duration)) {
 		traits, err := s.extractIdentityTraits(r.Context(), user, groups)
 		if err != nil {
-			return nil, herodot.ErrInternalServerError.WithReason("The password credentials could not be decoded properly").WithDebug(err.Error()).WithWrap(err)
+			return nil, herodot.ErrInternalServerError.WithReason("The LDAP user's identity traits could not be built").WithDebug(err.Error()).WithWrap(err)
 		}
-		i.Traits = identity.Traits(traits)
 
-		err = s.d.PrivilegedIdentityPool().UpdateIdentity(r.Context(), i)
-		if err != nil {
+		if err := s.saveIdentityTraits(r.Context(), i, identity.Traits(traits)); err != nil {
 			return nil, err
 		}
 	}
@@ -124,14 +123,31 @@ func (s *Strategy) Login(w http.ResponseWriter, r *http.Request, f *login.Flow, 
 	return i, nil
 }
 
+// saveIdentityTraits stores traits on the stored identity i, and then reloads i
+// from the store without its credentials. So i carries the new traits and the
+// addresses the schema derives from them. It keeps every stored credential, even
+// when i was loaded without its credentials, as FindByCredentialsIdentifier
+// returns it. i must already be stored.
+func (s *Strategy) saveIdentityTraits(ctx context.Context, i *identity.Identity, traits identity.Traits) error {
+	// The traits come from the directory, not from the user, so they may change
+	// protected fields such as a verifiable address.
+	if err := s.d.IdentityManager().UpdateTraits(ctx, i.ID, traits, identity.ManagerAllowWriteProtectedTraits); err != nil {
+		return err
+	}
+
+	stored, err := s.d.PrivilegedIdentityPool().GetIdentityConfidential(ctx, i.ID)
+	if err != nil {
+		return err
+	}
+
+	*i = *stored.CopyWithoutCredentials()
+	return nil
+}
+
 // newUserSchemaID returns the identity schema for a user that has no identity yet.
 // It is the configured schema_id, or "ldap" when schema_id is not set.
 func newUserSchemaID(conf *Configuration) string {
-	if conf.SchemaId == "" {
-		return identity.CredentialsTypeLDAP.String()
-	}
-
-	return conf.SchemaId
+	return identity.LDAPUserSchemaID(conf.SchemaId)
 }
 
 func (s *Strategy) PopulateLoginMethod(r *http.Request, requestedAAL identity.AuthenticatorAssuranceLevel, sr *login.Flow) error {

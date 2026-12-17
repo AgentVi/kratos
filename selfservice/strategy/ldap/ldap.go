@@ -1,4 +1,4 @@
-// Copyright © 2024 Irisity AB
+// Copyright © 2024-2026 Irisity AB
 // SPDX-License-Identifier: Apache-2.0
 
 package ldap
@@ -43,12 +43,7 @@ func (s *Strategy) ldapLogin(ctx context.Context, username string, password stri
 	if err != nil {
 		return noEntry, noEntries, err
 	}
-	defer func(l *ldap.Conn) {
-		err := l.Close()
-		if err != nil {
-
-		}
-	}(l)
+	defer l.Close()
 
 	s.d.Logger().WithField("UserDN", user.DN).
 		Debug("LDAP User Entry")
@@ -99,12 +94,7 @@ func (s *Strategy) ldapUserEntry(ctx context.Context, username string) (found bo
 	if err != nil {
 		return false, noEntry, err
 	}
-	defer func(l *ldap.Conn) {
-		err := l.Close()
-		if err != nil {
-
-		}
-	}(l)
+	defer l.Close()
 
 	if err = l.Bind(conf.BindDN, conf.BindPW); err != nil {
 		return false, noEntry, err
@@ -114,7 +104,6 @@ func (s *Strategy) ldapUserEntry(ctx context.Context, username string) (found bo
 	if err != nil {
 		err = errors.WithStack(herodot.ErrBadRequest.
 			WithReasonf("Could not search for the identity: %s", ldap.EscapeFilter(username)).WithDebug(err.Error()))
-		s.d.Logger().WithError(err)
 		return false, noEntry, err
 	}
 
@@ -208,7 +197,6 @@ func (s *Strategy) ldapGroupsUserMatchers(ctx context.Context, user ldap.Entry) 
 	if err != nil {
 		err = errors.WithStack(herodot.ErrBadRequest.
 			WithReasonf("Could not search for the identity: %#v", conf.GroupSearch.UserMatchers).WithDebug(err.Error()))
-		s.d.Logger().WithError(err)
 		return noEntries, err
 	}
 
@@ -243,7 +231,6 @@ func (s *Strategy) ldapGroupDNEntry(ctx context.Context, groupDN string) (found 
 	if err != nil {
 		err = errors.WithStack(herodot.ErrBadRequest.
 			WithReasonf("Could not search for the identity: %s", groupDN).WithDebug(err.Error()))
-		s.d.Logger().WithError(err)
 		return false, noEntry, err
 	}
 

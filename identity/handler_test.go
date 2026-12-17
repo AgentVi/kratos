@@ -34,6 +34,7 @@ import (
 	"github.com/ory/kratos/schema"
 	"github.com/ory/kratos/x"
 	"github.com/ory/x/snapshotx"
+	"github.com/ory/x/sqlcon"
 	"github.com/ory/x/sqlxx"
 	"github.com/ory/x/urlx"
 )
@@ -53,6 +54,7 @@ func TestHandler(t *testing.T) {
 		"customer":        "file://./stub/handler/customer.schema.json",
 		"multiple_emails": "file://./stub/handler/multiple_emails.schema.json",
 		"employee":        "file://./stub/handler/employee.schema.json",
+		"ldap":            "file://../contrib/quickstart/kratos/ldap/identity.schema.json",
 	})
 
 	conf.MustSet(ctx, config.ViperKeyPublicBaseURL, mockServerURL.String())
@@ -160,6 +162,43 @@ func TestHandler(t *testing.T) {
 				assert.Contains(t, res.Get("error.reason").String(), "ldap", "%s", res)
 			})
 		}
+	})
+
+	t.Run("case=should create an ldap credential for the schema that the ldap method configures", func(t *testing.T) {
+		conf.MustSet(ctx, config.ViperKeySelfServiceStrategyConfig+".ldap.config.schema_id", "employee")
+		t.Cleanup(func() {
+			conf.MustSet(ctx, config.ViperKeySelfServiceStrategyConfig+".ldap", nil)
+		})
+		i := identity.CreateIdentityBody{SchemaID: "employee", Traits: json.RawMessage(`{"loginId":"employee-alice"}`)}
+
+		res := send(t, adminTS, "POST", "/identities", http.StatusCreated, &i)
+
+		found, _, err := reg.PrivilegedIdentityPool().FindByCredentialsIdentifier(ctx, identity.CredentialsTypeLDAP, "employee-alice")
+		require.NoError(t, err)
+		assert.Equal(t, res.Get("id").String(), found.ID.String())
+	})
+
+	t.Run("case=should not create an ldap credential for schema ldap when the ldap method configures another schema", func(t *testing.T) {
+		conf.MustSet(ctx, config.ViperKeySelfServiceStrategyConfig+".ldap.config.schema_id", "employee")
+		t.Cleanup(func() {
+			conf.MustSet(ctx, config.ViperKeySelfServiceStrategyConfig+".ldap", nil)
+		})
+		i := identity.CreateIdentityBody{SchemaID: "ldap", Traits: json.RawMessage(`{"loginId":"other-alice"}`)}
+
+		send(t, adminTS, "POST", "/identities", http.StatusCreated, &i)
+
+		_, _, err := reg.PrivilegedIdentityPool().FindByCredentialsIdentifier(ctx, identity.CredentialsTypeLDAP, "other-alice")
+		require.ErrorIs(t, err, sqlcon.ErrNoRows)
+	})
+
+	t.Run("case=should create an ldap credential for schema ldap when the ldap method sets no schema_id", func(t *testing.T) {
+		i := identity.CreateIdentityBody{SchemaID: "ldap", Traits: json.RawMessage(`{"loginId":"ldap-alice"}`)}
+
+		res := send(t, adminTS, "POST", "/identities", http.StatusCreated, &i)
+
+		found, _, err := reg.PrivilegedIdentityPool().FindByCredentialsIdentifier(ctx, identity.CredentialsTypeLDAP, "ldap-alice")
+		require.NoError(t, err)
+		assert.Equal(t, res.Get("id").String(), found.ID.String())
 	})
 
 	t.Run("case=should fail to create an entity because schema is not validating", func(t *testing.T) {

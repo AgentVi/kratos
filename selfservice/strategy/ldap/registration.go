@@ -6,7 +6,6 @@ package ldap
 import (
 	"context"
 	"encoding/json"
-	"github.com/ory/kratos/driver/config"
 	"net/http"
 
 	ldap "github.com/go-ldap/ldap/v3"
@@ -85,41 +84,4 @@ func (s *Strategy) extractIdentityTraits(ctx context.Context, user ldap.Entry, g
 	}
 
 	return string(rawid), nil
-}
-
-func (s *Strategy) processRegistration(w http.ResponseWriter, r *http.Request, a *registration.Flow, user ldap.Entry, groups []*ldap.Entry) (*identity.Identity, error) {
-	conf, err := s.Config(r.Context())
-	if err != nil {
-		s.d.Logger().WithError(err).Debug("LDAP Config")
-		return nil, err
-	}
-
-	if _, _, err := s.d.PrivilegedIdentityPool().FindByCredentialsIdentifier(r.Context(), identity.CredentialsTypeLDAP, user.GetAttributeValue(conf.UserSearch.Username)); err == nil {
-		return nil, nil
-	}
-
-	var schemaId = config.DefaultIdentityTraitsSchemaID
-	if conf.SchemaId != "" {
-		schemaId = conf.SchemaId
-	}
-	i := identity.NewIdentity(schemaId)
-	traits, err := s.extractIdentityTraits(r.Context(), user, groups)
-	if err != nil {
-		return nil, err
-	}
-	i.Traits = identity.Traits(traits)
-
-	creds, err := NewCredentials(user.GetAttributeValue(conf.UserSearch.Username))
-	if err != nil {
-		return nil, err
-	}
-
-	i.SetCredentials(s.ID(), *creds)
-	if err := s.d.RegistrationExecutor().PostRegistrationHook(w, r, identity.CredentialsTypeLDAP, "", a, i); err != nil {
-		s.d.Logger().WithRequest(r).WithError(err)
-
-		return nil, err
-	}
-
-	return i, nil
 }
