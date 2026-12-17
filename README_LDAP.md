@@ -37,6 +37,7 @@ selfservice:
     ldap:
       enabled: true
       config:
+        schema_id: ldap                             # identity schema for a first login, defaults to ldap
         ldap_url: ldap://127.0.0.1:1389
         bind_dn: cn=admin,dc=example,dc=org
         bind_pw: adminpassword
@@ -228,15 +229,23 @@ them (dial timeout 9s, request/read timeout 8s via `SetTimeout`):
   which usernames exist, or which accounts are locked, leaks to a caller,
 - looks up an existing Kratos identity by the LDAP `username` attribute value
   via `FindByCredentialsIdentifier`,
-- if none exists, creates a new in-memory identity
-  (`identity.NewIdentity(identity.CredentialsTypeLDAP.String())`) — actual
+- if none exists, creates a new in-memory identity with the schema that
+  `schema_id` names, or `ldap` when it is not set (`newUserSchemaID`) — actual
   persistence is expected to happen through an `after` login webhook (see the
   flow diagram comment in `login.go`); this is a deliberate, still-evolving
-  integration point, not a bug,
+  integration point, not a bug. The webhook receiver creates the identity
+  through the admin API, which gives an identity with that schema an LDAP
+  credential from its `traits.loginId`, requires that trait, and ignores any
+  credentials in the request (`identity.LDAPUserSchemaID`). So use a schema
+  that only LDAP users have,
 - re-derives the identity's `traits` from the current directory data
   (`extractIdentityTraits`, see below) in these cases:
   - `update_user_identity.enabled` is true and the stored identity is older
-    than `refresh_time`: the new traits are saved with `UpdateIdentity`;
+    than `refresh_time`: the new traits are saved with
+    `IdentityManager().UpdateTraits`, which keeps every stored credential and
+    may change protected fields such as a verifiable address, and the identity
+    is then reloaded without its credentials (`saveIdentityTraits`), so the
+    session and the `after` login webhook see the stored traits and addresses;
   - `update_user_identity.enabled` is false, or the identity is new: the new
     traits are set only on the in-memory identity for this login, which the
     `after` login webhook receives, and are not saved.
