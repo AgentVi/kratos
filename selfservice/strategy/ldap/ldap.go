@@ -241,6 +241,7 @@ func (s *Strategy) ldapLogin(ctx context.Context, username string, password stri
 
 	found, user, err := s.ldapUserEntry(configuration, serviceConnection, username)
 	if err != nil {
+<<<<<<< HEAD
 		if errors.Is(err, errLDAPMultipleUsersFound) {
 			return noEntry, noEntries, err
 		}
@@ -249,6 +250,11 @@ func (s *Strategy) ldapLogin(ctx context.Context, username string, password stri
 	if !found {
 		return noEntry, noEntries, errLDAPUserNotFound
 	}
+=======
+		return noEntry, noEntries, err
+	}
+	defer l.Close()
+>>>>>>> origin/feature/add-ldap-strategy
 
 	s.d.Logger().WithField("UserDN", user.DN).Debug("LDAP User Entry")
 
@@ -317,6 +323,7 @@ func (s *Strategy) ldapUserEntry(configuration *Configuration, connection ldapCo
 	if err != nil {
 		return false, noEntry, err
 	}
+<<<<<<< HEAD
 
 	var foundUser *ldapclient.Entry
 	for _, searchBase := range searchBases {
@@ -328,6 +335,9 @@ func (s *Strategy) ldapUserEntry(configuration *Configuration, connection ldapCo
 		if err != nil {
 			return false, noEntry, errors.Wrapf(err, "could not search for LDAP user %q", username)
 		}
+=======
+	defer l.Close()
+>>>>>>> origin/feature/add-ldap-strategy
 
 		for _, entry := range entries {
 			// Overlapping bases, such as a branch and its parent, return the
@@ -342,7 +352,19 @@ func (s *Strategy) ldapUserEntry(configuration *Configuration, connection ldapCo
 		}
 	}
 
+<<<<<<< HEAD
 	if foundUser == nil {
+=======
+	resp, err := l.Search(req)
+	if err != nil {
+		err = errors.WithStack(herodot.ErrBadRequest.
+			WithReasonf("Could not search for the identity: %s", ldap.EscapeFilter(username)).WithDebug(err.Error()))
+		return false, noEntry, err
+	}
+
+	switch n := len(resp.Entries); n {
+	case 0:
+>>>>>>> origin/feature/add-ldap-strategy
 		return false, noEntry, nil
 	}
 
@@ -425,6 +447,7 @@ func (s *Strategy) ldapGroupsUserMatchers(configuration *Configuration, connecti
 		return noEntries, errors.New("none of the configured LDAP group search bases exist")
 	}
 
+<<<<<<< HEAD
 	return groups, nil
 }
 
@@ -462,4 +485,68 @@ func appendUniqueLDAPEntries(existingEntries []*ldapclient.Entry, seenEntryDNs m
 		existingEntries = append(existingEntries, entry)
 	}
 	return existingEntries
+=======
+	l, err := ldap.DialURL(conf.URL, dailOpts)
+	if err != nil {
+		return noEntries, err
+	}
+	defer l.Close()
+
+	if err = l.Bind(conf.BindDN, conf.BindPW); err != nil {
+		return noEntries, err
+	}
+
+	resp, err := l.Search(req)
+	if err != nil {
+		err = errors.WithStack(herodot.ErrBadRequest.
+			WithReasonf("Could not search for the identity: %#v", conf.GroupSearch.UserMatchers).WithDebug(err.Error()))
+		return noEntries, err
+	}
+
+	return resp.Entries, nil
+}
+
+func (s *Strategy) ldapGroupDNEntry(ctx context.Context, groupDN string) (found bool, group ldap.Entry, err error) {
+	conf, err := s.Config(ctx)
+	if err != nil {
+		return false, noEntry, err
+	}
+
+	filter := fmt.Sprintf("(&%s)", conf.GroupSearch.Filter)
+
+	req := &ldap.SearchRequest{
+		BaseDN: groupDN,
+		Filter: filter,
+		Scope:  ldap.ScopeWholeSubtree,
+	}
+
+	l, err := ldap.DialURL(conf.URL, dailOpts)
+	if err != nil {
+		return false, noEntry, err
+	}
+	defer l.Close()
+
+	if err = l.Bind(conf.BindDN, conf.BindPW); err != nil {
+		return false, noEntry, err
+	}
+
+	resp, err := l.Search(req)
+	if err != nil {
+		err = errors.WithStack(herodot.ErrBadRequest.
+			WithReasonf("Could not search for the identity: %s", groupDN).WithDebug(err.Error()))
+		return false, noEntry, err
+	}
+
+	switch n := len(resp.Entries); n {
+	case 0:
+		return false, noEntry, nil
+	case 1:
+		group = *resp.Entries[0]
+		return true, group, nil
+	default:
+		err = errors.WithStack(herodot.ErrBadRequest.
+			WithReasonf("Found multiple entries: %s", groupDN).WithDebug(err.Error()))
+		return false, noEntry, err
+	}
+>>>>>>> origin/feature/add-ldap-strategy
 }

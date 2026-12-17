@@ -28,8 +28,8 @@ func (s *Strategy) RegisterLoginRoutes(r *x.RouterPublic) {
 
 func (s *Strategy) handleLoginError(w http.ResponseWriter, r *http.Request, f *login.Flow, payload *submitSelfServiceLoginFlowWithLDAPMethodBody, err error) error {
 	if f != nil {
-		f.UI.Nodes.ResetNodes("password")
-		f.UI.Nodes.SetValueAttribute("identifier", payload.Identifier)
+		f.UI.Nodes.ResetNodes("ldap_password")
+		f.UI.Nodes.SetValueAttribute("ldap_identifier", payload.Identifier)
 		if f.Type == flow.TypeBrowser {
 			f.UI.SetCSRF(s.d.GenerateCSRFToken(r))
 		}
@@ -128,17 +128,15 @@ func (s *Strategy) Login(w http.ResponseWriter, r *http.Request, f *login.Flow, 
 		// --> (Login failed)
 
 		// TODO! Its also possible to start Registration flow to register a new identity if the authentication success, shall we add that possibility and it to the ldap flow config?
-		i = identity.NewIdentity(identity.CredentialsTypeLDAP.String())
+		i = identity.NewIdentity(newUserSchemaID(conf))
 	} else if conf.UpdateUserIdentity.Enabled &&
 		time.Now().After(i.UpdatedAt.Add(conf.UpdateUserIdentity.RefreshTime.Duration)) {
 		traits, err := s.extractIdentityTraits(r.Context(), user, groups)
 		if err != nil {
-			return nil, herodot.ErrInternalServerError.WithReason("The password credentials could not be decoded properly").WithDebug(err.Error()).WithWrap(err)
+			return nil, herodot.ErrInternalServerError.WithReason("The LDAP user's identity traits could not be built").WithDebug(err.Error()).WithWrap(err)
 		}
-		i.Traits = identity.Traits(traits)
 
-		err = s.d.PrivilegedIdentityPool().UpdateIdentity(r.Context(), i)
-		if err != nil {
+		if err := s.saveIdentityTraits(r.Context(), i, identity.Traits(traits)); err != nil {
 			return nil, err
 		}
 	}
@@ -160,6 +158,7 @@ func (s *Strategy) Login(w http.ResponseWriter, r *http.Request, f *login.Flow, 
 	return i, nil
 }
 
+<<<<<<< HEAD
 // findLDAPIdentity returns the stored identity whose LDAP credentials
 // identifier is userID, or nil when no identity is stored for it yet. Every
 // other lookup failure, such as a database error, is returned as an error.
@@ -172,6 +171,33 @@ func (s *Strategy) findLDAPIdentity(ctx context.Context, userID string) (*identi
 		return nil, err
 	}
 	return storedIdentity, nil
+=======
+// saveIdentityTraits stores traits on the stored identity i, and then reloads i
+// from the store without its credentials. So i carries the new traits and the
+// addresses the schema derives from them. It keeps every stored credential, even
+// when i was loaded without its credentials, as FindByCredentialsIdentifier
+// returns it. i must already be stored.
+func (s *Strategy) saveIdentityTraits(ctx context.Context, i *identity.Identity, traits identity.Traits) error {
+	// The traits come from the directory, not from the user, so they may change
+	// protected fields such as a verifiable address.
+	if err := s.d.IdentityManager().UpdateTraits(ctx, i.ID, traits, identity.ManagerAllowWriteProtectedTraits); err != nil {
+		return err
+	}
+
+	stored, err := s.d.PrivilegedIdentityPool().GetIdentityConfidential(ctx, i.ID)
+	if err != nil {
+		return err
+	}
+
+	*i = *stored.CopyWithoutCredentials()
+	return nil
+}
+
+// newUserSchemaID returns the identity schema for a user that has no identity yet.
+// It is the configured schema_id, or "ldap" when schema_id is not set.
+func newUserSchemaID(conf *Configuration) string {
+	return identity.LDAPUserSchemaID(conf.SchemaId)
+>>>>>>> origin/feature/add-ldap-strategy
 }
 
 func (s *Strategy) PopulateLoginMethod(r *http.Request, requestedAAL identity.AuthenticatorAssuranceLevel, sr *login.Flow) error {
