@@ -1638,10 +1638,9 @@
                           "default": false
                         },
                         "min_version": {
-                          "description": "The minimum accepted TLS version. Only lower this for legacy directory servers.",
+                          "description": "The minimum accepted TLS version. Defaults to 1.2. Only lower this for legacy directory servers.",
                           "type": "string",
-                          "enum": ["1.0", "1.1", "1.2", "1.3"],
-                          "default": "1.2"
+                          "enum": ["1.0", "1.1", "1.2", "1.3"]
                         },
                         "ca_cert": {
                           "title": "Certificate Authority (PEM)",
