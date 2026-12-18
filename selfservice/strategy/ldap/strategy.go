@@ -5,6 +5,7 @@ package ldap
 
 import (
 	"context"
+	"sync"
 
 	"github.com/go-playground/validator/v10"
 	"github.com/ory/kratos/continuity"
@@ -53,13 +54,19 @@ type dependencies interface {
 
 type Strategy struct {
 	d         dependencies
+	ldapDial  ldapDialer
 	validator *validator.Validate
 	dec       *decoderx.HTTP
+
+	// insecureTLSWarning keeps the warning about disabled certificate
+	// verification to one log line per process instead of one per login.
+	insecureTLSWarning sync.Once
 }
 
 func NewStrategy(d dependencies) *Strategy {
 	return &Strategy{
 		d:         d,
+		ldapDial:  defaultLDAPDialer,
 		validator: validator.New(),
 		dec:       decoderx.NewHTTP(),
 	}
