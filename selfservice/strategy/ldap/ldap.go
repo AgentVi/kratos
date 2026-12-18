@@ -215,6 +215,14 @@ func (s *Strategy) closeLDAPConnection(connection ldapConnection) {
 	}
 }
 
+// ldapLogin finds the directory entry for username and checks password with a
+// bind as that entry.
+//
+//   - On success it returns the entry and its groups.
+//   - On a bind the directory rejected and on a failed group search it
+//     returns the entry it found with the error, so that a caller can name
+//     the user.
+//   - On every other error the entry is empty.
 func (s *Strategy) ldapLogin(ctx context.Context, username string, password string) (user ldapclient.Entry, groups []*ldapclient.Entry, err error) {
 	configuration, err := s.Config(ctx)
 	if err != nil {
@@ -253,6 +261,11 @@ func (s *Strategy) ldapLogin(ctx context.Context, username string, password stri
 	s.d.Logger().WithField("UserDN", user.DN).Debug("LDAP User Entry")
 
 	if err := s.verifyLDAPPassword(configuration, user.DN, password); err != nil {
+		// The login event looks up the identity of a rejected bind by the
+		// directory's username, so the found user goes back with the error.
+		if errors.Is(err, errLDAPUserBindRejected) {
+			return user, noEntries, err
+		}
 		return noEntry, noEntries, err
 	}
 

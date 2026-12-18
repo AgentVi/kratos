@@ -1,4 +1,5 @@
 // Copyright © 2023 Ory Corp
+// Modifications Copyright © 2026 Irisity AB
 // SPDX-License-Identifier: Apache-2.0
 
 package password
@@ -21,6 +22,7 @@ import (
 
 	"github.com/ory/herodot"
 	"github.com/ory/x/decoderx"
+	"github.com/ory/x/sqlcon"
 
 	"github.com/ory/kratos/hash"
 	"github.com/ory/kratos/identity"
@@ -68,9 +70,19 @@ func (s *Strategy) Login(w http.ResponseWriter, r *http.Request, f *login.Flow, 
 		return nil, s.handleLoginError(w, r, f, &p, err)
 	}
 
-	i, c, err := s.d.PrivilegedIdentityPool().FindByCredentialsIdentifier(r.Context(), s.ID(), stringsx.Coalesce(p.Identifier, p.LegacyIdentifier))
+	identifier := stringsx.Coalesce(p.Identifier, p.LegacyIdentifier)
+	f.RecordClaimedIdentifier(s.ID(), identifier)
+
+	i, c, err := s.d.PrivilegedIdentityPool().FindByCredentialsIdentifier(r.Context(), s.ID(), identifier)
 	if err != nil {
 		time.Sleep(x.RandomDelay(s.d.Config().HasherArgon2(r.Context()).ExpectedDuration, s.d.Config().HasherArgon2(r.Context()).ExpectedDeviation))
+		if errors.Is(err, sqlcon.ErrNoRows) {
+			f.RecordFailure(login.Failure{
+				Result:       login.EventResultDenied,
+				Reason:       login.ReasonInvalidCredentials,
+				ReasonDetail: login.ReasonDetailUnknownUser,
+			})
+		}
 		return nil, s.handleLoginError(w, r, f, &p, errors.WithStack(schema.NewInvalidCredentialsError()))
 	}
 
@@ -81,6 +93,14 @@ func (s *Strategy) Login(w http.ResponseWriter, r *http.Request, f *login.Flow, 
 	}
 
 	if err := hash.Compare(r.Context(), []byte(p.Password), []byte(o.HashedPassword)); err != nil {
+		if isWrongPassword(err) {
+			f.RecordFailure(login.Failure{
+				Result:       login.EventResultDenied,
+				Reason:       login.ReasonInvalidCredentials,
+				ReasonDetail: login.ReasonDetailWrongPassword,
+				IdentityID:   i.ID,
+			})
+		}
 		return nil, s.handleLoginError(w, r, f, &p, errors.WithStack(schema.NewInvalidCredentialsError()))
 	}
 
@@ -164,4 +184,25 @@ func (s *Strategy) PopulateLoginMethod(r *http.Request, requestedAAL identity.Au
 	sr.UI.GetNodes().Append(node.NewInputField("method", "password", node.PasswordGroup, node.InputAttributeTypeSubmit).WithMetaLabel(text.NewInfoLogin()))
 
 	return nil
+}
+
+// isWrongPassword reports whether err, an error of hash.Compare, means that
+// the submitted password does not match the stored hash. Two errors do:
+//
+//   - a mismatch;
+//   - a password policy violation, which bcrypt returns for a password longer
+//     than the 72 bytes it can check. Such a password can never match.
+//
+// Every other error means that Kratos could not check the password, for
+// example because the stored hash uses an unknown algorithm.
+func isWrongPassword(err error) bool {
+	if errors.Is(err, hash.ErrMismatchedHashAndPassword) {
+		return true
+	}
+	var validationErr *schema.ValidationError
+	if !errors.As(err, &validationErr) {
+		return false
+	}
+	_, isPolicyViolation := validationErr.Context.(*schema.ValidationErrorContextPasswordPolicyViolation)
+	return isPolicyViolation
 }

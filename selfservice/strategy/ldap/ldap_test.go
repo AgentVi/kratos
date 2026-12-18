@@ -345,6 +345,46 @@ func TestLDAPLogin_InvalidPassword_ShouldReturnInvalidCredentialsError(t *testin
 	assert.Empty(t, groups)
 }
 
+func TestLDAPLogin_InvalidPassword_ShouldReturnTheFoundUser(t *testing.T) {
+	// Arrange
+	ldapConfig := newLDAPTestConfiguration()
+	user := newLDAPTestUser()
+	ctx, strategy := newLDAPTestStrategy(t, ldapConfig,
+		&ldapConnectionMock{searchFunc: func(searchRequest *ldapclient.SearchRequest) (*ldapclient.SearchResult, error) {
+			return &ldapclient.SearchResult{Entries: []*ldapclient.Entry{&user}}, nil
+		}},
+		&ldapConnectionMock{bindFunc: func(username string, password string) error {
+			return ldapclient.NewError(ldapclient.LDAPResultInvalidCredentials, stderrors.New("invalid password"))
+		}},
+	)
+
+	// Act
+	actualUser, _, _ := strategy.ldapLogin(ctx, "ALICE", "incorrect-password")
+
+	// Assert
+	assert.Equal(t, user.DN, actualUser.DN)
+}
+
+func TestLDAPLogin_UserBindUnwillingToPerform_ShouldReturnTheFoundUser(t *testing.T) {
+	// Arrange
+	ldapConfig := newLDAPTestConfiguration()
+	user := newLDAPTestUser()
+	ctx, strategy := newLDAPTestStrategy(t, ldapConfig,
+		&ldapConnectionMock{searchFunc: func(searchRequest *ldapclient.SearchRequest) (*ldapclient.SearchResult, error) {
+			return &ldapclient.SearchResult{Entries: []*ldapclient.Entry{&user}}, nil
+		}},
+		&ldapConnectionMock{bindFunc: func(username string, password string) error {
+			return ldapclient.NewError(ldapclient.LDAPResultUnwillingToPerform, stderrors.New("account inactivated"))
+		}},
+	)
+
+	// Act
+	actualUser, _, _ := strategy.ldapLogin(ctx, "ALICE", "password")
+
+	// Assert
+	assert.Equal(t, user.DN, actualUser.DN)
+}
+
 func TestLDAPLogin_UserBindUnwillingToPerform_ShouldReturnUserBindRejectedError(t *testing.T) {
 	// Arrange
 	ldapConfig := newLDAPTestConfiguration()

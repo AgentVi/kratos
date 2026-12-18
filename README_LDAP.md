@@ -20,6 +20,7 @@ selfservice/strategy/ldap/
   error.go        Static strategy-level errors
   types.go        Login request payload, LDAP credentials config, FlowMethod
   .schema/login.schema.json  JSON schema validating the login form payload
+  export_test.go  FakeDirectory, an in-memory directory for the end-to-end tests
 ```
 
 The strategy is registered in `driver/registry_default.go` alongside the
@@ -352,6 +353,20 @@ generic across arbitrary identity schemas.
   (206), not with invalid credentials. Without the early check, that code
   would count as an operational error, and only a username that exists would
   get the service-unavailable message.
+- The login notification event still tells these apart. `ldapLoginFailure`
+  (`login.go`) maps them to `reason: invalid_credentials` with a
+  `reason_detail`: `unknown_user`, `ambiguous_user`, `wrong_password` for a
+  wrong or empty password, and for a rejected bind as the user the cause from
+  Active Directory's data code (`password_expired`, `account_disabled`,
+  `account_expired`, `account_locked`, `logon_restricted`), or
+  `account_rejected` for a result code other than invalid credentials.
+  Operational errors map to `result: failure, reason: ldap_unavailable`.
+  Errors it does not know, such as a broken configuration, produce no event.
+  The strategy records the submitted `ldap_identifier`. `knownIdentityID`
+  looks up the identity by the directory's username attribute when the
+  directory found the user, on a rejected bind as the user or a failed group
+  search, as a successful login does, and otherwise by the identifier the user
+  typed. See [README_LOGIN_EVENTS.md](README_LOGIN_EVENTS.md).
 
 ## Connections, paging, and timeouts
 
@@ -400,6 +415,18 @@ fail-closed behaviour on a failed upgrade).
 `login_test.go` covers the identity lookup in `login.go` against a fake
 identity pool: a database error is returned, and only "no rows" means that no
 identity is stored yet.
+`login_event_test.go` runs `ldapLogin` against the mock for every failure the
+login event reports (unknown, ambiguous across search bases, wrong password,
+service bind, user and group search, StartTLS, LDAPS handshake and dial
+failures) and checks how `ldapLoginFailure` classifies it.
+
+`login_event_integration_test.go` is an external test package (`ldap_test`),
+so unlike the tests above it can use `internal/testhelpers` and a full
+registry. It logs in through the public API for API, browser and SPA flows
+against the `FakeDirectory` from `export_test.go`, with an `after` web hook
+that creates the identity on the first login and rejects one user, and checks the login events, including that the success event of a
+first login carries the identity the hook created.
+
 `embedx/embedx_test.go` additionally verifies that the JSON schema itself
 rejects `base_dn` and `base_dns` being configured together for both
 `user_search` and `group_search`.
@@ -408,7 +435,7 @@ Run this package's tests, together with the config schema tests in `embedx`,
 with:
 
 ```sh
-go test ./selfservice/strategy/ldap/... ./embedx/...
+go test -tags sqlite ./selfservice/strategy/ldap/... ./embedx/...
 ```
 
 ## Trying it out
