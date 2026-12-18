@@ -219,8 +219,9 @@ func (s *Strategy) closeLDAPConnection(connection ldapConnection) {
 // bind as that entry.
 //
 //   - On success it returns the entry and its groups.
-//   - On an invalid-credentials bind and on a failed group search it returns
-//     the entry it found with the error, so that a caller can name the user.
+//   - On a bind the directory rejected and on a failed group search it
+//     returns the entry it found with the error, so that a caller can name
+//     the user.
 //   - On every other error the entry is empty.
 func (s *Strategy) ldapLogin(ctx context.Context, username string, password string) (user ldapclient.Entry, groups []*ldapclient.Entry, err error) {
 	configuration, err := s.Config(ctx)

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/gofrs/uuid"
 	"github.com/stretchr/testify/assert"
@@ -19,6 +20,7 @@ import (
 	"github.com/ory/kratos/internal"
 	"github.com/ory/kratos/internal/testhelpers"
 	"github.com/ory/kratos/selfservice/flow/login"
+	"github.com/ory/kratos/session"
 	"github.com/ory/kratos/ui/node"
 	"github.com/ory/kratos/x"
 )
@@ -77,6 +79,37 @@ func TestWebAuthnLoginEvents(t *testing.T) {
 				assert.False(t, gjson.GetBytes(e.Raw, node.WebAuthnLogin).Exists(), "%s", e.Raw)
 				assert.NotContains(t, string(e.Raw), gjson.GetBytes(loginFixtureSuccessResponseInvalid, "response.signature").String())
 				assert.NotContains(t, string(e.Raw), gjson.GetBytes(loginFixtureSuccessResponseInvalid, "response.clientDataJSON").String())
+				events.AssertNone(t)
+			})
+
+			t.Run("case=a rejected second factor on a refresh of an aal2 session reports aal2", func(t *testing.T) {
+				id, identifier := createIdentityAndReturnIdentifier(t, reg, nil)
+				sess, err := session.NewActiveSession(testhelpers.NewTestHTTPRequest(t, "GET", "/sessions/whoami", nil), id,
+					testhelpers.NewSessionLifespanProvider(time.Hour), time.Now(),
+					identity.CredentialsTypePassword, identity.AuthenticatorAssuranceLevel1)
+				require.NoError(t, err)
+				sess.CompletedLoginFor(identity.CredentialsTypeWebAuthn, identity.AuthenticatorAssuranceLevel2)
+				sess.SetAuthenticatorAssuranceLevel()
+				require.Equal(t, identity.AuthenticatorAssuranceLevel2, sess.AuthenticatorAssuranceLevel)
+				hc := testhelpers.NewHTTPClientWithSessionCookie(t, reg, sess)
+
+				f := testhelpers.InitializeLoginFlowViaBrowser(t, hc, publicTS, true, k.spa, false, false,
+					testhelpers.InitFlowWithAAL(identity.AuthenticatorAssuranceLevel2))
+				values := testhelpers.SDKFormFieldsToURLValues(f.Ui.Nodes)
+				values.Set("identifier", identifier)
+				values.Set(node.WebAuthnLogin, string(loginFixtureSuccessResponseInvalid))
+				body, _ := testhelpers.LoginMakeRequest(t, false, k.spa, f, hc, values.Encode())
+				require.Equal(t, "The provided authentication code is invalid, please try again.",
+					gjson.Get(body, "ui.messages.0.text").String(), "%s", body)
+
+				e := events.Next(t)
+				assert.Equal(t, login.EventTypeVerified, e.Type)
+				assert.Equal(t, login.ReasonDetailInvalidAssertion, e.ReasonDetail)
+				assert.True(t, e.IsRefresh)
+				assert.Equal(t, identity.AuthenticatorAssuranceLevel2, e.RequestedAAL)
+				assert.Equal(t, identity.AuthenticatorAssuranceLevel2, e.AAL)
+				require.NotNil(t, e.IdentityID)
+				assert.Equal(t, id.ID, *e.IdentityID)
 				events.AssertNone(t)
 			})
 
