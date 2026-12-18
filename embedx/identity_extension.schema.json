@@ -53,6 +53,7 @@
                   }
                 },
                 "ldap": {
+                  "description": "Accepted so that existing identity schemas still load. Kratos derives no LDAP credential from it. The admin API creates the LDAP credential from traits.loginId.",
                   "type": "object",
                   "additionalProperties": false,
                   "properties": {

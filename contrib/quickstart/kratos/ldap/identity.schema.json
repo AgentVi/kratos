@@ -11,14 +11,7 @@
         "loginId": {
           "type": "string",
           "title": "Login Id",
-          "minLength": 3,
-          "ory.sh/kratos": {
-            "credentials": {
-              "ldap": {
-                "identifier": true
-              }
-            }
-          }
+          "minLength": 3
         },
         "metadata": {
           "type": "object",
