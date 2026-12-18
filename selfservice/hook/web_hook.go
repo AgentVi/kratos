@@ -1,4 +1,5 @@
 // Copyright © 2023 Ory Corp
+// Modifications Copyright © 2024-2026 Irisity AB
 // SPDX-License-Identifier: Apache-2.0
 
 package hook
@@ -436,6 +437,13 @@ func parseWebhookResponse(resp *http.Response, id *identity.Identity) (err error
 
 		if hookResponse.Identity == nil {
 			return nil
+		}
+
+		// The LDAP strategy hands an unknown user to the after-login webhook as an identity without an ID.
+		// The webhook receiver creates the identity and returns its ID, which is copied here.
+		// An identity that already has an ID keeps it, so a webhook cannot redirect a flow to another identity.
+		if id.ID == uuid.Nil && hookResponse.Identity.ID != uuid.Nil {
+			id.ID = hookResponse.Identity.ID
 		}
 
 		if len(hookResponse.Identity.Traits) > 0 {

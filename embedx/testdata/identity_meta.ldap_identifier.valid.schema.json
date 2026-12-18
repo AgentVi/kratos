@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "traits": {
+      "type": "object",
+      "properties": {
+        "loginId": {
+          "type": "string",
+          "ory.sh/kratos": {
+            "credentials": {
+              "ldap": {
+                "identifier": true
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
